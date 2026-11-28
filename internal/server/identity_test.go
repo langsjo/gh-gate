@@ -91,7 +91,7 @@ func fakeTailscaled(t *testing.T, nodes map[string][2]string) string {
 func TestTailscaleIdentity(t *testing.T) {
 	var sock string
 	e := newEnv(t, trustLocal, func(c *Config) {
-		sock = fakeTailscaled(t, map[string][2]string{"100.64.0.1": {"nStable1", "kehvatsu"}, "100.64.0.2": {"nStable2", "vimpula"}})
+		sock = fakeTailscaled(t, map[string][2]string{"100.64.0.1": {"nStable1", "agent-host-1"}, "100.64.0.2": {"nStable2", "agent-host-2"}})
 		c.Tailscale, c.TailscaleSocket = true, sock
 	})
 	a := e.proxy("100.64.0.1")
@@ -103,7 +103,7 @@ func TestTailscaleIdentity(t *testing.T) {
 	var id int64
 	fmt.Sscanf(out, "request #%d", &id)
 	r := e.request(id)
-	if r.RequesterID != "node:nStable1" || r.RequesterLabel != "kehvatsu.tail.example [tag:agent]" || r.CallerIP != "100.64.0.1" {
+	if r.RequesterID != "node:nStable1" || r.RequesterLabel != "agent-host-1.tail.example [tag:agent]" || r.CallerIP != "100.64.0.1" {
 		t.Fatalf("identity %q %q %q", r.RequesterID, r.RequesterLabel, r.CallerIP)
 	}
 	code, _, errs = e.gateURL(outsider.URL, append([]string{"issue", "create", testRepo, "--title", "x"}, e.fields...)...)
