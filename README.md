@@ -25,7 +25,9 @@ Components:
 - Pushes are store-and-forward. The CLI reserves a request, then runs
   `git push <gate>/r/<id>/<owner>/<repo>.git <sha>:refs/gh-gate/<id>`, which
   leaves nothing behind in the agent's repository. Each reservation has its own
-  receive repository that advertises only the destination's current tip. A
+  receive repository that advertises only the destination's current tip and
+  the newest of the pushed commit's first-parent ancestors that GitHub already
+  has (sent by the CLI), so uploads carry only what GitHub lacks. A
   pre-receive hook accepts one creation of the reserved ref, refuses commits
   whose author or committer differ from the configured identity, and, without
   `--force`, refuses anything that is not a fast-forward of the current tip.

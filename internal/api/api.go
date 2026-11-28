@@ -135,7 +135,15 @@ type CreateRequest struct {
 	Revises     int64        `json:"revises,omitempty"`
 	Payload     Payload      `json:"payload"`
 	Attachments []Attachment `json:"attachments,omitempty"`
+	// Bases lists commits the pushed commit builds on, newest first (at most
+	// MaxBases). The gate advertises the newest one that GitHub already has,
+	// so the upload only carries what is missing there. They are not part of
+	// the reviewed request.
+	Bases []string `json:"bases,omitempty"`
 }
+
+// MaxBases bounds CreateRequest.Bases.
+const MaxBases = 100
 
 // GrantTerms describe a standing approval.
 type GrantTerms struct {

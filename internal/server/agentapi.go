@@ -309,7 +309,11 @@ func (s *Server) create(ctx context.Context, who identity, cr *api.CreateRequest
 		if repo.DefaultBranch != "" {
 			defaultTip = s.revParse(ctx, s.cacheDir(repo.ID), "refs/heads/"+repo.DefaultBranch+"^{commit}")
 		}
-		rs = &receiveSettings{Ref: p.Ref, Old: old, Force: p.Force, Cache: s.cacheDir(repo.ID), Default: defaultTip}
+		seed, err := s.pickSeed(ctx, s.cacheDir(repo.ID), cr.Bases)
+		if err != nil {
+			return nil, err
+		}
+		rs = &receiveSettings{Ref: p.Ref, Old: old, Force: p.Force, Cache: s.cacheDir(repo.ID), Default: defaultTip, Seed: seed}
 
 	case api.KindPRCreate:
 		if strings.TrimSpace(str(p.Title)) == "" || str(p.Base) == "" || p.Head == "" {
@@ -433,6 +437,35 @@ func (s *Server) create(ctx context.Context, who identity, cr *api.CreateRequest
 		s.afterPending(ctx, req.ID)
 	}
 	return s.view(ctx, req.ID)
+}
+
+var reOID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// pickSeed returns the first of the agent's candidate bases that the cache
+// holds as a commit. Answering this only tells the agent whether objects it
+// already has exist on GitHub.
+func (s *Server) pickSeed(ctx context.Context, cacheDir string, bases []string) (string, error) {
+	if len(bases) == 0 {
+		return "", nil
+	}
+	if len(bases) > api.MaxBases {
+		return "", errf(400, "at most %d bases", api.MaxBases)
+	}
+	for _, b := range bases {
+		if !reOID.MatchString(b) {
+			return "", errf(400, "invalid base %q", b)
+		}
+	}
+	out, err := s.git(ctx, cacheDir, nil, strings.NewReader(strings.Join(bases, "\n")+"\n"), "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	if err != nil {
+		return "", err
+	}
+	for _, l := range lines(out) {
+		if f := strings.Fields(l); len(f) == 2 && f[1] == "commit" {
+			return f[0], nil
+		}
+	}
+	return "", nil
 }
 
 func checkPlaceholders(body *string, n int) error {

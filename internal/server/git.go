@@ -125,12 +125,17 @@ type receiveSettings struct {
 	Force   bool
 	Cache   string
 	Default string // tip of the default branch when the reservation was made
+	Seed    string // commit GitHub has that the pushed commit builds on, or ""
 }
 
+// seedRef holds the extra advertised base. The hook only accepts updates to
+// refs/gh-gate/<id>, so it cannot be changed by a push.
+const seedRef = "refs/gh-gate-base/seed"
+
 // seedReceive creates the receive repository of a push reservation. It holds
-// the cache's objects and at most one ref, the destination's current tip, so
-// the advertisement discloses nothing else. The caller holds the repository
-// lock.
+// the cache's objects and at most two refs: the destination's current tip and
+// a base commit the agent named, so the advertisement discloses nothing else
+// and uploads stay incremental. The caller holds the repository lock.
 func (s *Server) seedReceive(ctx context.Context, rs receiveSettings) error {
 	dir := s.receiveDir(rs.ID)
 	os.RemoveAll(dir)
@@ -142,6 +147,11 @@ func (s *Server) seedReceive(ctx context.Context, rs receiveSettings) error {
 	}
 	if rs.Old != "" {
 		if _, err := s.git(ctx, dir, nil, nil, "update-ref", rs.Ref, rs.Old); err != nil {
+			return err
+		}
+	}
+	if rs.Seed != "" && rs.Seed != rs.Old {
+		if _, err := s.git(ctx, dir, nil, nil, "update-ref", seedRef, rs.Seed); err != nil {
 			return err
 		}
 	}

@@ -2,14 +2,18 @@ package server
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/langsjo/gh-gate/internal/api"
@@ -88,15 +92,17 @@ func TestAdvertisementDisclosesOnlyTarget(t *testing.T) {
 	e := newEnv(t)
 	main := e.remoteTip("refs/heads/main")
 	others := map[string]string{
+		"main":        main,
 		"other":       e.remoteTip("refs/heads/other"),
 		"tag object":  e.remoteTip("refs/tags/v0.1"),
 		"tag peeled":  e.remoteTip("refs/tags/v0.1^{}"),
 		"main parent": e.remoteTip("refs/heads/main~1"),
 	}
-	check := func(ref, wantTip string) {
+	// want lists the only known OIDs the advertisement may and must contain.
+	check := func(ref string, bases []string, want ...string) {
 		t.Helper()
 		var body bytes.Buffer
-		json.NewEncoder(&body).Encode(api.CreateRequest{Kind: api.KindPush, Repo: testRepo,
+		json.NewEncoder(&body).Encode(api.CreateRequest{Kind: api.KindPush, Repo: testRepo, Bases: bases,
 			Fields: api.Fields{Thread: "t", Project: "p", Why: "w", Model: "m"}, Payload: api.Payload{Ref: ref}})
 		resp, err := http.Post(e.api.URL+"/api/requests", "application/json", &body)
 		if err != nil {
@@ -118,12 +124,14 @@ func TestAdvertisementDisclosesOnlyTarget(t *testing.T) {
 			t.Fatalf("advertisement: %s %s", adv.Status, data)
 		}
 		for name, oid := range others {
-			if oid != wantTip && bytes.Contains(data, []byte(oid)) {
+			if !slices.Contains(want, oid) && bytes.Contains(data, []byte(oid)) {
 				t.Errorf("advertisement for %s discloses %s (%s):\n%s", ref, name, oid, data)
 			}
 		}
-		if wantTip != "" && !bytes.Contains(data, []byte(wantTip)) {
-			t.Errorf("advertisement for %s lacks the target tip:\n%s", ref, data)
+		for _, oid := range want {
+			if !bytes.Contains(data, []byte(oid)) {
+				t.Errorf("advertisement for %s lacks %s:\n%s", ref, oid, data)
+			}
 		}
 		if bytes.Contains(data, []byte(".have")) {
 			t.Errorf("advertisement has .have lines:\n%s", data)
@@ -148,8 +156,13 @@ func TestAdvertisementDisclosesOnlyTarget(t *testing.T) {
 			t.Error("git-upload-pack served")
 		}
 	}
-	check("refs/heads/main", main)
-	check("refs/heads/new-branch", "")
+	check("refs/heads/main", nil, main)
+	check("refs/heads/new-branch", nil)
+	// A new branch is seeded with the newest candidate base GitHub has.
+	unknown := strings.Repeat("ab", 20)
+	check("refs/heads/new-branch", []string{unknown, others["main parent"], others["tag peeled"]}, others["main parent"])
+	// Candidates that are not commits are not seeded.
+	check("refs/heads/new-branch", []string{others["tag object"]})
 }
 
 func TestPushRefusedWithoutForceWhenNotFastForward(t *testing.T) {
@@ -389,3 +402,70 @@ func TestPushOverHTTPGitHost(t *testing.T) {
 		t.Fatal("git host not used")
 	}
 }
+
+func TestNewRefUploadsIncrementally(t *testing.T) {
+	e := newEnv(t)
+	// GitHub's history holds a large incompressible blob.
+	big := make([]byte, 2<<20)
+	rand.Read(big)
+	os.WriteFile(filepath.Join(e.work, "blob.bin"), big, 0o644)
+	run(t, e.work, "git", "add", "blob.bin")
+	run(t, e.work, "git", "commit", "-q", "-m", "large blob")
+	run(t, e.work, "git", "push", "-q", "origin", "HEAD:main")
+
+	var uploaded atomic.Int64
+	handler := e.srv.APIHandler()
+	counter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/git-receive-pack") {
+			r.Body = countingReader{r.Body, &uploaded}
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(counter.Close)
+
+	push := func(spec string) int64 {
+		t.Helper()
+		uploaded.Store(0)
+		code, out, errs := e.gateURL(counter.URL, append([]string{"push", testRepo, spec}, e.fields...)...)
+		if code != 0 {
+			t.Fatalf("push %s: %d %s %s", spec, code, out, errs)
+		}
+		if n := uploaded.Load(); n == 0 || n > 64<<10 {
+			t.Fatalf("push %s uploaded %d bytes", spec, n)
+		}
+		var id int64
+		fmt.Sscanf(out, "request #%d", &id)
+		return id
+	}
+
+	sha := commit(t, e.work, testName, testEmail, "small.txt", "small\n", "small change")
+	id := push("HEAD:new-branch")
+	if c := e.request(id).Pinned.Commits; len(c) != 1 || c[0] != sha {
+		t.Fatalf("incoming %v", c)
+	}
+	e.approve(id)
+	if code, out := e.wait(id); code != 0 || e.remoteTip("refs/heads/new-branch") != sha {
+		t.Fatalf("new branch: %d %s", code, out)
+	}
+
+	run(t, e.work, "git", "tag", "-a", "-m", "release", "v9")
+	tagObj := run(t, e.work, "git", "rev-parse", "v9")
+	id = push("v9:v9")
+	e.approve(id)
+	if code, out := e.wait(id); code != 0 || e.remoteTip("refs/tags/v9") != tagObj {
+		t.Fatalf("tag: %d %s", code, out)
+	}
+}
+
+type countingReader struct {
+	r io.ReadCloser
+	n *atomic.Int64
+}
+
+func (c countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n.Add(int64(n))
+	return n, err
+}
+
+func (c countingReader) Close() error { return c.r.Close() }

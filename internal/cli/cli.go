@@ -534,6 +534,12 @@ func (c *cli) push(args []string) error {
 	}
 	cr := &api.CreateRequest{Kind: api.KindPush, Repo: pos[0], Fields: cm.fields, Revises: cm.revises,
 		Payload: api.Payload{Ref: dst, Force: *force, Delete: del}}
+	if !del {
+		// Without bases the upload still works, only larger.
+		if out, err := gitOutput("rev-list", "--first-parent", fmt.Sprintf("--max-count=%d", api.MaxBases), oid+"^{commit}"); err == nil {
+			cr.Bases = strings.Fields(out)
+		}
+	}
 	r, err := c.submit(cr, nil)
 	if err != nil {
 		return err
