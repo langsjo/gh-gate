@@ -1,0 +1,834 @@
+// Package cli implements the gh-gate agent command.
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/langsjo/gh-gate/internal/api"
+)
+
+// ExitRefused is returned when the gate refuses to create a request.
+const ExitRefused = 65
+
+const usage = `usage: gh-gate --url URL <command> [flags]
+
+Commands that create a request (all need --thread, --project, --why, --model;
+optional --revises ID and --wait):
+  push <owner/repo> <src>:<dst> [--force]     push a commit or tag; ":<dst>" deletes
+  pr create <owner/repo> --base B --head H --title T [--body B | --body-file F] [--draft] [--attach FILE[#alt]]...
+  pr edit <owner/repo> <n> [--title T] [--body B | --body-file F] [--base B] [--close | --reopen] [--attach ...]
+  pr edit <owner/repo> <n> --draft | --ready
+  pr merge <owner/repo> <n> --method merge|squash|rebase [--commit-title T] [--commit-message M]
+  issue create <owner/repo> --title T [--body B | --body-file F] [--attach ...]
+  issue edit <owner/repo> <n> --body B | --body-file F [--attach ...]
+  comment <owner/repo> <n> --body B | --body-file F [--attach ...]   (also: pr comment, issue comment)
+  grant <kind> <target> --for DURATION [--allow-force] [--allow-delete] [--allow-workflows]
+        [--bind-thread] [--bind-project] [--bind-model]
+        kinds and targets: push owner/repo:branch, comment owner/repo#N, edit owner/repo#N,
+        pr-create owner/repo, issue-create owner/repo
+
+Other commands:
+  wait <id>      wait for the outcome
+  status <id>    show the current state
+  cancel <id>    cancel a pending request
+  list           list your pending requests
+
+Exit codes of wait (and of --wait): 0 done, 1 denied, 2 GitHub refused,
+3 expired or cancelled, 4 outcome unknown (check GitHub before resubmitting).
+Other: 64 usage error, 65 the gate refused the request, 69 gate unreachable.
+`
+
+type cli struct {
+	url    string
+	stdin  io.Reader
+	stdout io.Writer
+	stderr io.Writer
+	hc     *http.Client
+}
+
+type usageError string
+
+func (e usageError) Error() string { return string(e) }
+
+type exitError struct {
+	code int
+	msg  string
+}
+
+func (e *exitError) Error() string { return e.msg }
+
+// Main runs the CLI and returns the exit code.
+func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	c := &cli{stdin: stdin, stdout: stdout, stderr: stderr, hc: &http.Client{Timeout: 5 * time.Minute}}
+	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
+		a := args[0]
+		switch {
+		case a == "--url" || a == "-url":
+			if len(args) < 2 {
+				fmt.Fprint(stderr, usage)
+				return api.ExitUsage
+			}
+			c.url, args = args[1], args[2:]
+		case strings.HasPrefix(a, "--url="), strings.HasPrefix(a, "-url="):
+			c.url, args = a[strings.Index(a, "=")+1:], args[1:]
+		case a == "-h" || a == "--help":
+			fmt.Fprint(stdout, usage)
+			return 0
+		default:
+			fmt.Fprintf(stderr, "unknown flag %s\n%s", a, usage)
+			return api.ExitUsage
+		}
+	}
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return api.ExitUsage
+	}
+	if c.url == "" {
+		fmt.Fprintln(stderr, "gh-gate: --url is required")
+		return api.ExitUsage
+	}
+	c.url = strings.TrimRight(c.url, "/")
+	err := c.run(args)
+	var ue usageError
+	var ee *exitError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &ue):
+		fmt.Fprintf(stderr, "gh-gate: %s\n", ue)
+		return api.ExitUsage
+	case errors.As(err, &ee):
+		if ee.msg != "" {
+			fmt.Fprintf(stderr, "gh-gate: %s\n", ee.msg)
+		}
+		return ee.code
+	default:
+		fmt.Fprintf(stderr, "gh-gate: %v\n", err)
+		return api.ExitTransport
+	}
+}
+
+// parse parses flags that may appear before, between or after positional
+// arguments.
+func parse(fs *flag.FlagSet, args []string) ([]string, error) {
+	fs.SetOutput(io.Discard)
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, usageError(err.Error())
+		}
+		args = fs.Args()
+		if len(args) == 0 {
+			return pos, nil
+		}
+		if args[0] == "--" {
+			return append(pos, args[1:]...), nil
+		}
+		pos = append(pos, args[0])
+		args = args[1:]
+	}
+}
+
+type multiFlag []string
+
+func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
+
+// optString records whether a string flag was given.
+type optString struct {
+	set bool
+	v   string
+}
+
+func (o *optString) String() string     { return o.v }
+func (o *optString) Set(v string) error { o.set, o.v = true, v; return nil }
+
+type common struct {
+	fields  api.Fields
+	revises int64
+	wait    bool
+}
+
+func (cm *common) register(fs *flag.FlagSet) {
+	fs.StringVar(&cm.fields.Thread, "thread", "", "conversation or thread this work belongs to")
+	fs.StringVar(&cm.fields.Project, "project", "", "project being worked on")
+	fs.StringVar(&cm.fields.Why, "why", "", "why the action is needed")
+	fs.StringVar(&cm.fields.Model, "model", "", "model making the request")
+	fs.Int64Var(&cm.revises, "revises", 0, "id of a denied request this one revises")
+	fs.BoolVar(&cm.wait, "wait", false, "wait for the outcome")
+}
+
+func (cm *common) check() error {
+	f := cm.fields
+	if f.Thread == "" || f.Project == "" || f.Why == "" || f.Model == "" {
+		return usageError("--thread, --project, --why and --model are required")
+	}
+	return nil
+}
+
+type bodyFlags struct {
+	body     optString
+	bodyFile string
+	attach   multiFlag
+}
+
+func (b *bodyFlags) register(fs *flag.FlagSet) {
+	fs.Var(&b.body, "body", "body text (Markdown)")
+	fs.StringVar(&b.bodyFile, "body-file", "", "read the body from a file (- for stdin)")
+	fs.Var(&b.attach, "attach", "attach an image or video, FILE[#alt]; repeatable")
+}
+
+// resolve returns the body (nil when none was given) and the attachments.
+func (b *bodyFlags) resolve(stdin io.Reader) (*string, []localFile, error) {
+	if b.body.set && b.bodyFile != "" {
+		return nil, nil, usageError("use --body or --body-file, not both")
+	}
+	var body *string
+	dir := ""
+	switch {
+	case b.body.set:
+		body = &b.body.v
+	case b.bodyFile == "-":
+		data, err := io.ReadAll(stdin)
+		if err != nil {
+			return nil, nil, err
+		}
+		s := string(data)
+		body = &s
+	case b.bodyFile != "":
+		data, err := os.ReadFile(b.bodyFile)
+		if err != nil {
+			return nil, nil, usageError(err.Error())
+		}
+		s := string(data)
+		body, dir = &s, filepath.Dir(b.bodyFile)
+	}
+	if len(b.attach) == 0 {
+		return body, nil, nil
+	}
+	files, err := loadAttachments(b.attach)
+	if err != nil {
+		return nil, nil, usageError(err.Error())
+	}
+	s := ""
+	if body != nil {
+		s = *body
+	}
+	s = attachToBody(s, dir, files)
+	return &s, files, nil
+}
+
+func (c *cli) run(args []string) error {
+	switch args[0] {
+	case "push":
+		return c.push(args[1:])
+	case "pr":
+		if len(args) < 2 {
+			return usageError("pr needs create, edit, merge or comment")
+		}
+		switch args[1] {
+		case "create":
+			return c.prCreate(args[2:])
+		case "edit":
+			return c.prEdit(args[2:])
+		case "merge":
+			return c.prMerge(args[2:])
+		case "comment":
+			return c.comment(args[2:])
+		}
+		return usageError("unknown pr command " + args[1])
+	case "issue":
+		if len(args) < 2 {
+			return usageError("issue needs create, edit or comment")
+		}
+		switch args[1] {
+		case "create":
+			return c.issueCreate(args[2:])
+		case "edit":
+			return c.issueEdit(args[2:])
+		case "comment":
+			return c.comment(args[2:])
+		}
+		return usageError("unknown issue command " + args[1])
+	case "comment":
+		return c.comment(args[1:])
+	case "grant":
+		return c.grant(args[1:])
+	case "wait", "status", "cancel":
+		if len(args) != 2 {
+			return usageError(args[0] + " needs a request id")
+		}
+		id, err := strconv.ParseInt(strings.TrimPrefix(args[1], "#"), 10, 64)
+		if err != nil {
+			return usageError("invalid request id")
+		}
+		switch args[0] {
+		case "wait":
+			return c.wait(id)
+		case "status":
+			var r api.Request
+			if err := c.call("GET", fmt.Sprintf("/api/requests/%d", id), nil, "", &r); err != nil {
+				return err
+			}
+			c.describe(&r)
+			return nil
+		default:
+			var r api.Request
+			if err := c.call("POST", fmt.Sprintf("/api/requests/%d/cancel", id), nil, "", &r); err != nil {
+				return err
+			}
+			fmt.Fprintf(c.stdout, "request #%d cancelled\n", id)
+			return nil
+		}
+	case "list":
+		var rs []api.Request
+		if err := c.call("GET", "/api/requests", nil, "", &rs); err != nil {
+			return err
+		}
+		for _, r := range rs {
+			fmt.Fprintf(c.stdout, "#%d\t%s\t%s\t%s\n", r.ID, r.State, r.Kind, r.Repo)
+		}
+		return nil
+	case "help":
+		fmt.Fprint(c.stdout, usage)
+		return nil
+	}
+	return usageError("unknown command " + args[0])
+}
+
+// call performs an agent API call. Gate refusals become exitError with
+// ExitRefused; transport problems are returned as plain errors.
+func (c *cli) call(method, path string, body io.Reader, contentType string, out any) error {
+	req, err := http.NewRequest(method, c.url+path, body)
+	if err != nil {
+		return err
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 300 {
+		var e api.Error
+		if json.Unmarshal(data, &e) == nil && e.Error != "" {
+			return &exitError{ExitRefused, e.Error}
+		}
+		return fmt.Errorf("gate returned %s: %s", resp.Status, strings.TrimSpace(string(data)))
+	}
+	if out != nil {
+		return json.Unmarshal(data, out)
+	}
+	return nil
+}
+
+func (c *cli) submit(cr *api.CreateRequest, files []localFile) (*api.Request, error) {
+	var body bytes.Buffer
+	ct := "application/json"
+	if len(files) == 0 {
+		json.NewEncoder(&body).Encode(cr)
+	} else {
+		for _, f := range files {
+			cr.Attachments = append(cr.Attachments, api.Attachment{Name: f.name, Alt: f.alt})
+		}
+		mw := multipart.NewWriter(&body)
+		w, _ := mw.CreateFormField("request")
+		json.NewEncoder(w).Encode(cr)
+		for i, f := range files {
+			fw, _ := mw.CreateFormFile(fmt.Sprintf("file%d", i), f.name)
+			fw.Write(f.data)
+		}
+		mw.Close()
+		ct = mw.FormDataContentType()
+	}
+	var r api.Request
+	if err := c.call("POST", "/api/requests", &body, ct, &r); err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+// finishSubmit prints the new request, or waits for it.
+func (c *cli) finishSubmit(r *api.Request, wait bool) error {
+	if wait {
+		return c.wait(r.ID)
+	}
+	if api.Final(r.State) {
+		c.describe(r)
+		if code := api.ExitCode(r.State); code != 0 {
+			return &exitError{code, ""}
+		}
+		return nil
+	}
+	fmt.Fprintf(c.stdout, "request #%d %s; run: gh-gate wait %d\n", r.ID, r.State, r.ID)
+	return nil
+}
+
+func (c *cli) wait(id int64) error {
+	for {
+		var r api.Request
+		if err := c.call("GET", fmt.Sprintf("/api/requests/%d?wait=50", id), nil, "", &r); err != nil {
+			var ee *exitError
+			if errors.As(err, &ee) {
+				return err
+			}
+			fmt.Fprintf(c.stderr, "gh-gate: %v; retrying\n", err)
+			time.Sleep(5 * time.Second)
+			continue
+		}
+		if !api.Final(r.State) {
+			continue
+		}
+		c.describe(&r)
+		if code := api.ExitCode(r.State); code != 0 {
+			return &exitError{code, ""}
+		}
+		return nil
+	}
+}
+
+func (c *cli) describe(r *api.Request) {
+	out := c.stdout
+	switch r.State {
+	case api.StateDone, api.StateNoop:
+		if r.Kind == api.KindGrant && r.Grant != nil {
+			fmt.Fprintf(out, "grant #%d created: %s\n", r.GrantID, describeGrant(r.Grant))
+			for _, ch := range r.Changed {
+				fmt.Fprintf(out, "changed by the owner: %s\n", ch)
+			}
+			return
+		}
+		fmt.Fprintf(out, "request #%d %s", r.ID, r.State)
+		if r.ApprovedBy != "" {
+			fmt.Fprintf(out, " (approved by %s)", r.ApprovedBy)
+		}
+		fmt.Fprintln(out)
+		if r.URL != "" {
+			fmt.Fprintln(out, r.URL)
+		}
+		if r.SHA != "" {
+			fmt.Fprintln(out, r.SHA)
+		}
+		if r.Note != "" {
+			fmt.Fprintf(out, "note: %s\n", r.Note)
+		}
+	case api.StateDenied:
+		fmt.Fprintf(out, "request #%d denied", r.ID)
+		if r.Reason != "" {
+			fmt.Fprintf(out, ": %s", r.Reason)
+		}
+		fmt.Fprintf(out, "\nTo revise, submit a new request with --revises %d.\n", r.ID)
+	case api.StateFailed:
+		fmt.Fprintf(out, "request #%d approved", r.ID)
+		if r.ApprovedBy != "" {
+			fmt.Fprintf(out, " by %s", r.ApprovedBy)
+		}
+		fmt.Fprintf(out, " but failed: %s\n", r.Error)
+	case api.StateUnknown:
+		fmt.Fprintf(out, "request #%d outcome unknown: %s\n", r.ID, r.Error)
+	default:
+		fmt.Fprintf(out, "request #%d %s\n", r.ID, r.State)
+		if r.Error != "" {
+			fmt.Fprintln(out, r.Error)
+		}
+	}
+}
+
+func describeGrant(g *api.GrantTerms) string {
+	var s string
+	switch g.Kind {
+	case api.GrantPush:
+		s = fmt.Sprintf("pushes to %s in %s", g.Ref, g.Repo)
+	case api.GrantComment:
+		s = fmt.Sprintf("comments on %s#%d", g.Repo, g.Number)
+	case api.GrantEdit:
+		s = fmt.Sprintf("title/body edits of %s#%d", g.Repo, g.Number)
+	default:
+		s = fmt.Sprintf("%s in %s", g.Kind, g.Repo)
+	}
+	var opts []string
+	if g.AllowForce {
+		opts = append(opts, "force allowed")
+	}
+	if g.AllowDelete {
+		opts = append(opts, "deletion allowed")
+	}
+	if g.AllowWorkflows {
+		opts = append(opts, "workflow changes allowed")
+	}
+	for _, b := range [][2]string{{"thread", g.Thread}, {"project", g.Project}, {"model", g.Model}} {
+		if b[1] != "" {
+			opts = append(opts, fmt.Sprintf("%s=%q", b[0], b[1]))
+		}
+	}
+	if len(opts) > 0 {
+		s += " (" + strings.Join(opts, ", ") + ")"
+	}
+	return s + fmt.Sprintf(", for %s", time.Duration(g.DurationSeconds)*time.Second)
+}
+
+func gitOutput(args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(stderr.String()))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func (c *cli) push(args []string) error {
+	fs := flag.NewFlagSet("push", flag.ContinueOnError)
+	var cm common
+	cm.register(fs)
+	force := fs.Bool("force", false, "allow a non-fast-forward update")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 {
+		return usageError("push needs <owner/repo> <src>:<dst>")
+	}
+	if err := cm.check(); err != nil {
+		return err
+	}
+	src, dst, ok := strings.Cut(pos[1], ":")
+	if !ok || dst == "" {
+		return usageError("refspec must be <src>:<dst> or :<dst>")
+	}
+	del := src == ""
+	if !strings.HasPrefix(dst, "refs/") {
+		prefix := "refs/heads/"
+		if !del {
+			if full, err := gitOutput("rev-parse", "--symbolic-full-name", src); err == nil && strings.HasPrefix(full, "refs/tags/") {
+				prefix = "refs/tags/"
+			}
+		}
+		dst = prefix + dst
+	}
+	var oid string
+	if !del {
+		if oid, err = gitOutput("rev-parse", "--verify", src); err != nil {
+			return usageError(err.Error())
+		}
+	}
+	cr := &api.CreateRequest{Kind: api.KindPush, Repo: pos[0], Fields: cm.fields, Revises: cm.revises,
+		Payload: api.Payload{Ref: dst, Force: *force, Delete: del}}
+	r, err := c.submit(cr, nil)
+	if err != nil {
+		return err
+	}
+	if r.State == api.StateReserved {
+		cmd := exec.Command("git", "push", "--no-verify", c.url+r.PushURL, fmt.Sprintf("%s:refs/gh-gate/%d", oid, r.ID))
+		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+		cmd.Stdout, cmd.Stderr = c.stderr, c.stderr
+		if err := cmd.Run(); err != nil {
+			c.call("POST", fmt.Sprintf("/api/requests/%d/cancel", r.ID), nil, "", nil)
+			return &exitError{ExitRefused, fmt.Sprintf("upload to the gate failed (%v); reservation #%d cancelled", err, r.ID)}
+		}
+		if err := c.call("GET", fmt.Sprintf("/api/requests/%d", r.ID), nil, "", r); err != nil {
+			return err
+		}
+		if r.State == api.StateReserved {
+			return &exitError{ExitRefused, fmt.Sprintf("the gate did not register the upload for #%d", r.ID)}
+		}
+	}
+	return c.finishSubmit(r, cm.wait)
+}
+
+func number(s string) (int, error) {
+	n, err := strconv.Atoi(strings.TrimPrefix(s, "#"))
+	if err != nil || n <= 0 {
+		return 0, usageError("invalid number " + s)
+	}
+	return n, nil
+}
+
+func (c *cli) prCreate(args []string) error {
+	fs := flag.NewFlagSet("pr create", flag.ContinueOnError)
+	var cm common
+	var bf bodyFlags
+	cm.register(fs)
+	bf.register(fs)
+	base := fs.String("base", "", "base branch")
+	head := fs.String("head", "", "head branch, or fork-owner:branch")
+	title := fs.String("title", "", "title")
+	draft := fs.Bool("draft", false, "open as draft")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return usageError("pr create needs <owner/repo>")
+	}
+	if err := cm.check(); err != nil {
+		return err
+	}
+	if *base == "" || *head == "" || *title == "" {
+		return usageError("--base, --head and --title are required")
+	}
+	body, files, err := bf.resolve(c.stdin)
+	if err != nil {
+		return err
+	}
+	p := api.Payload{Title: title, Body: body, Base: base, Head: *head}
+	if *draft {
+		p.Draft = draft
+	}
+	r, err := c.submit(&api.CreateRequest{Kind: api.KindPRCreate, Repo: pos[0], Fields: cm.fields, Revises: cm.revises, Payload: p}, files)
+	if err != nil {
+		return err
+	}
+	return c.finishSubmit(r, cm.wait)
+}
+
+func (c *cli) prEdit(args []string) error {
+	fs := flag.NewFlagSet("pr edit", flag.ContinueOnError)
+	var cm common
+	var bf bodyFlags
+	cm.register(fs)
+	bf.register(fs)
+	var title, base optString
+	fs.Var(&title, "title", "title")
+	fs.Var(&base, "base", "base branch")
+	closePR := fs.Bool("close", false, "close the PR")
+	reopen := fs.Bool("reopen", false, "reopen the PR")
+	draft := fs.Bool("draft", false, "convert to draft (separate request)")
+	ready := fs.Bool("ready", false, "mark ready for review (separate request)")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 {
+		return usageError("pr edit needs <owner/repo> <number>")
+	}
+	if err := cm.check(); err != nil {
+		return err
+	}
+	n, err := number(pos[1])
+	if err != nil {
+		return err
+	}
+	body, files, err := bf.resolve(c.stdin)
+	if err != nil {
+		return err
+	}
+	other := title.set || base.set || body != nil || *closePR || *reopen
+	cr := &api.CreateRequest{Repo: pos[0], Fields: cm.fields, Revises: cm.revises}
+	switch {
+	case *draft || *ready:
+		if (*draft && *ready) || other {
+			return usageError("--draft and --ready are separate requests and cannot be combined with other edits")
+		}
+		cr.Kind, cr.Payload = api.KindPRDraft, api.Payload{Number: n, Draft: draft}
+	default:
+		if *closePR && *reopen {
+			return usageError("use --close or --reopen, not both")
+		}
+		cr.Kind = api.KindPREdit
+		cr.Payload = api.Payload{Number: n, Body: body}
+		if title.set {
+			cr.Payload.Title = &title.v
+		}
+		if base.set {
+			cr.Payload.Base = &base.v
+		}
+		if *closePR || *reopen {
+			st := "closed"
+			if *reopen {
+				st = "open"
+			}
+			cr.Payload.State = &st
+		}
+	}
+	r, err := c.submit(cr, files)
+	if err != nil {
+		return err
+	}
+	return c.finishSubmit(r, cm.wait)
+}
+
+func (c *cli) prMerge(args []string) error {
+	fs := flag.NewFlagSet("pr merge", flag.ContinueOnError)
+	var cm common
+	cm.register(fs)
+	method := fs.String("method", "", "merge, squash or rebase")
+	ctitle := fs.String("commit-title", "", "merge commit title")
+	cmsg := fs.String("commit-message", "", "merge commit message")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 {
+		return usageError("pr merge needs <owner/repo> <number>")
+	}
+	if err := cm.check(); err != nil {
+		return err
+	}
+	n, err := number(pos[1])
+	if err != nil {
+		return err
+	}
+	r, err := c.submit(&api.CreateRequest{Kind: api.KindPRMerge, Repo: pos[0], Fields: cm.fields, Revises: cm.revises,
+		Payload: api.Payload{Number: n, Method: *method, CommitTitle: *ctitle, CommitMessage: *cmsg}}, nil)
+	if err != nil {
+		return err
+	}
+	return c.finishSubmit(r, cm.wait)
+}
+
+func (c *cli) issueCreate(args []string) error {
+	fs := flag.NewFlagSet("issue create", flag.ContinueOnError)
+	var cm common
+	var bf bodyFlags
+	cm.register(fs)
+	bf.register(fs)
+	title := fs.String("title", "", "title")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return usageError("issue create needs <owner/repo>")
+	}
+	if err := cm.check(); err != nil {
+		return err
+	}
+	if *title == "" {
+		return usageError("--title is required")
+	}
+	body, files, err := bf.resolve(c.stdin)
+	if err != nil {
+		return err
+	}
+	r, err := c.submit(&api.CreateRequest{Kind: api.KindIssueCreate, Repo: pos[0], Fields: cm.fields, Revises: cm.revises,
+		Payload: api.Payload{Title: title, Body: body}}, files)
+	if err != nil {
+		return err
+	}
+	return c.finishSubmit(r, cm.wait)
+}
+
+func (c *cli) bodyRequest(name, kind string, args []string) error {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	var cm common
+	var bf bodyFlags
+	cm.register(fs)
+	bf.register(fs)
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 {
+		return usageError(name + " needs <owner/repo> <number>")
+	}
+	if err := cm.check(); err != nil {
+		return err
+	}
+	n, err := number(pos[1])
+	if err != nil {
+		return err
+	}
+	body, files, err := bf.resolve(c.stdin)
+	if err != nil {
+		return err
+	}
+	if body == nil {
+		return usageError("--body or --body-file is required")
+	}
+	r, err := c.submit(&api.CreateRequest{Kind: kind, Repo: pos[0], Fields: cm.fields, Revises: cm.revises,
+		Payload: api.Payload{Number: n, Body: body}}, files)
+	if err != nil {
+		return err
+	}
+	return c.finishSubmit(r, cm.wait)
+}
+
+func (c *cli) issueEdit(args []string) error {
+	return c.bodyRequest("issue edit", api.KindIssueEdit, args)
+}
+func (c *cli) comment(args []string) error { return c.bodyRequest("comment", api.KindComment, args) }
+
+func (c *cli) grant(args []string) error {
+	fs := flag.NewFlagSet("grant", flag.ContinueOnError)
+	var cm common
+	cm.register(fs)
+	dur := fs.Duration("for", 0, "how long the grant lasts, e.g. 2h")
+	af := fs.Bool("allow-force", false, "push grants: also cover force pushes")
+	ad := fs.Bool("allow-delete", false, "push grants: also cover deleting the branch")
+	aw := fs.Bool("allow-workflows", false, "push grants: also cover .github/workflows/ changes")
+	bt := fs.Bool("bind-thread", false, "only match requests with this --thread")
+	bp := fs.Bool("bind-project", false, "only match requests with this --project")
+	bm := fs.Bool("bind-model", false, "only match requests with this --model")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 {
+		return usageError("grant needs <kind> <target>")
+	}
+	if err := cm.check(); err != nil {
+		return err
+	}
+	if *dur <= 0 {
+		return usageError("--for is required")
+	}
+	t := &api.GrantTerms{Kind: pos[0], AllowForce: *af, AllowDelete: *ad, AllowWorkflows: *aw, DurationSeconds: int64(*dur / time.Second)}
+	if *bt {
+		t.Thread = cm.fields.Thread
+	}
+	if *bp {
+		t.Project = cm.fields.Project
+	}
+	if *bm {
+		t.Model = cm.fields.Model
+	}
+	repo := pos[1]
+	switch t.Kind {
+	case api.GrantPush:
+		r, branch, ok := strings.Cut(pos[1], ":")
+		if !ok || branch == "" {
+			return usageError("push grant target is owner/repo:branch")
+		}
+		repo, t.Ref = r, "refs/heads/"+strings.TrimPrefix(branch, "refs/heads/")
+	case api.GrantComment, api.GrantEdit:
+		r, num, ok := strings.Cut(pos[1], "#")
+		if !ok {
+			return usageError(t.Kind + " grant target is owner/repo#N")
+		}
+		n, err := number(num)
+		if err != nil {
+			return err
+		}
+		repo, t.Number = r, n
+	case api.GrantPRCreate, api.GrantIssueCreate:
+	default:
+		return usageError("unknown grant kind " + t.Kind)
+	}
+	r, err := c.submit(&api.CreateRequest{Kind: api.KindGrant, Repo: repo, Fields: cm.fields, Revises: cm.revises,
+		Payload: api.Payload{Grant: t}}, nil)
+	if err != nil {
+		return err
+	}
+	return c.finishSubmit(r, cm.wait)
+}
