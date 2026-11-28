@@ -364,3 +364,28 @@ func TestPushDeleteTagAndWorkflows(t *testing.T) {
 		t.Fatalf("foreign tagger: %d %s", code, errs)
 	}
 }
+
+func TestPushOverHTTPGitHost(t *testing.T) {
+	e := newEnv(t)
+	e.stop()
+	e.cfg.GitHubGit = e.gh.URL + "/git"
+	e.start()
+	sha := commit(t, e.work, testName, testEmail, "http.txt", "h\n", "over http")
+	id := e.submit("push", testRepo, "HEAD:main")
+	e.approve(id)
+	if code, out := e.wait(id); code != 0 {
+		t.Fatalf("wait: %d %s", code, out)
+	}
+	if e.remoteTip("refs/heads/main") != sha {
+		t.Fatal("push over HTTP did not land")
+	}
+	sawGit := false
+	for _, c := range e.fake.Calls() {
+		if strings.HasPrefix(c.Path, "/git/owner/repo.git/") {
+			sawGit = true
+		}
+	}
+	if !sawGit {
+		t.Fatal("git host not used")
+	}
+}

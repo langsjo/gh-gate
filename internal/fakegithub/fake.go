@@ -1,7 +1,8 @@
 // Package fakegithub is a minimal stand-in for the GitHub REST, GraphQL and
 // attachment upload endpoints used by gh-gate. Repositories are bare git
-// repositories under Root, laid out as <owner>/<name>.git, so the same
-// directory can serve as the git host through a file:// URL.
+// repositories under Root, laid out as <owner>/<name>.git. They are served
+// over smart HTTP under /git/, and the same directory can serve as the git
+// host through a file:// URL.
 //
 // It exists for tests and is not a faithful GitHub implementation.
 package fakegithub
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cgi"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -198,7 +200,38 @@ func fail(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"message": msg})
 }
 
+// serveGit serves the repositories over smart HTTP under /git/, checking the
+// token the way GitHub accepts it from git (Basic auth, any user name).
+func (f *Fake) serveGit(w http.ResponseWriter, r *http.Request) {
+	if f.Token != "" {
+		_, pass, ok := r.BasicAuth()
+		if !ok || pass != f.Token {
+			w.Header().Set("WWW-Authenticate", `Basic realm="GitHub"`)
+			http.Error(w, "authentication required", 401)
+			return
+		}
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	h := &cgi.Handler{
+		Path: git, Args: []string{"http-backend"}, Root: "/git",
+		Env:        []string{"GIT_PROJECT_ROOT=" + f.Root, "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER=fake"},
+		InheritEnv: []string{"PATH", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"},
+	}
+	h.ServeHTTP(w, r)
+}
+
 func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/git/") {
+		f.mu.Lock()
+		f.calls = append(f.calls, Call{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery})
+		f.mu.Unlock()
+		f.serveGit(w, r)
+		return
+	}
 	body, _ := io.ReadAll(r.Body)
 	f.mu.Lock()
 	f.calls = append(f.calls, Call{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Body: string(body)})
