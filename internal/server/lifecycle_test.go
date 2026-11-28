@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -248,5 +250,29 @@ func TestRetention(t *testing.T) {
 	}
 	if e.request(push).State != api.StateDone {
 		t.Fatal("metadata lost")
+	}
+}
+
+func TestHistoryPagination(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.MaxPending = 1000 })
+	for i := 0; i < historyPage+5; i++ {
+		e.srv.insert(t.Context(), &request{Kind: api.KindIssueCreate, State: api.StateDenied, RequesterID: "ip:x", RequesterLabel: "x",
+			CallerIP: "x", Repo: testRepo, RepoID: 1, CreatedAt: e.clock.Now(), ExpiresAt: e.clock.Now()}, nil)
+	}
+	_, body := e.uiDo("GET", "/history?state=denied", nil)
+	if strings.Count(body, `<a href="/requests/`) != historyPage {
+		t.Fatalf("first page has %d rows", strings.Count(body, `<a href="/requests/`))
+	}
+	m := regexp.MustCompile(`<a href="(/history\?[^"]+)">Older</a>`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatal("no older link")
+	}
+	next := html.UnescapeString(m[1])
+	if !strings.Contains(next, "before=6") || !strings.Contains(next, "state=denied") {
+		t.Fatalf("older link %s", next)
+	}
+	_, body = e.uiDo("GET", next, nil)
+	if n := strings.Count(body, `<a href="/requests/`); n != 5 || !strings.Contains(body, `href="/requests/1"`) || strings.Contains(body, ">Older<") {
+		t.Fatalf("second page: %d rows", n)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"html/template"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -31,6 +32,9 @@ var templateFS embed.FS
 
 const sessionCookie = "gh_gate_session"
 const sessionLifetime = 30 * 24 * time.Hour
+
+// historyPage is the number of requests per history page.
+const historyPage = 100
 
 var (
 	md        = goldmark.New(goldmark.WithExtensions(extension.GFM))
@@ -397,11 +401,27 @@ func (s *Server) UIHandler() http.Handler {
 			where += " AND state = ?"
 			args = append(args, state)
 		}
-		rows, err := s.listRequests(r.Context(), where+" ORDER BY id DESC LIMIT 500", args...)
+		if before, err := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64); err == nil && before > 0 {
+			where += " AND id < ?"
+			args = append(args, before)
+		}
+		rows, err := s.listRequests(r.Context(), where+fmt.Sprintf(" ORDER BY id DESC LIMIT %d", historyPage+1), args...)
 		if err != nil {
 			return err
 		}
-		return render(w, r, "history", sess, map[string]any{"Requests": rows, "Repo": repo, "State": state,
+		older := ""
+		if len(rows) > historyPage {
+			rows = rows[:historyPage]
+			q := url.Values{"before": {strconv.FormatInt(rows[len(rows)-1].ID, 10)}}
+			if repo != "" {
+				q.Set("repo", repo)
+			}
+			if state != "" {
+				q.Set("state", state)
+			}
+			older = "/history?" + q.Encode()
+		}
+		return render(w, r, "history", sess, map[string]any{"Requests": rows, "Repo": repo, "State": state, "Older": older,
 			"States": []string{api.StateReserved, api.StatePending, api.StateExecuting, api.StateDone, api.StateNoop, api.StateDenied,
 				api.StateFailed, api.StateUnknown, api.StateExpired, api.StateCancelled}})
 	}))
