@@ -105,7 +105,6 @@ const (
 	maxAttachments = 50
 	maxImageBytes  = 10 << 20
 	maxVideoBytes  = 100 << 20
-	maxGrantLength = 30 * 24 * time.Hour
 )
 
 var rePlaceholder = regexp.MustCompile(regexp.QuoteMeta(api.AttachmentScheme) + `(\d+)`)
@@ -475,8 +474,8 @@ func validateTerms(g *api.GrantTerms) error {
 	if g.Kind != api.GrantPush && (g.AllowForce || g.AllowDelete || g.AllowWorkflows) {
 		return errf(400, "force, delete and workflow opt-ins apply to push grants only")
 	}
-	if g.DurationSeconds <= 0 || time.Duration(g.DurationSeconds)*time.Second > maxGrantLength {
-		return errf(400, "grant duration must be positive and at most %s", maxGrantLength)
+	if g.DurationSeconds <= 0 {
+		return errf(400, "grant duration must be positive")
 	}
 	return nil
 }
