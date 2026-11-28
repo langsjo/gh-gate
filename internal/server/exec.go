@@ -164,7 +164,11 @@ func (s *Server) run(ctx context.Context, r *request) (string, Result) {
 		if err := s.gh.graphql(ctx, q, map[string]any{"id": r.Pinned.NodeID}); err != nil {
 			return outcome(err)
 		}
-		return api.StateDone, Result{URL: fmt.Sprintf("PR #%d", r.Payload.Number)}
+		note := fmt.Sprintf("PR #%d marked ready for review", r.Payload.Number)
+		if *r.Payload.Draft {
+			note = fmt.Sprintf("PR #%d converted to draft", r.Payload.Number)
+		}
+		return api.StateDone, Result{Note: note}
 	case api.KindPRMerge:
 		return s.runMerge(ctx, r)
 	}
