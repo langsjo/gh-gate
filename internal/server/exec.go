@@ -263,9 +263,9 @@ func (s *Server) runMerge(ctx context.Context, r *request) (string, Result) {
 	if err != nil {
 		return failed("read PR before merging: %v", err)
 	}
-	if pr.Base.Ref != r.Pinned.BaseRef || pr.Base.SHA != r.Pinned.BaseSHA {
-		return failed("the base changed since the request (%s at %s, approved %s at %s); nothing was merged",
-			pr.Base.Ref, pr.Base.SHA, r.Pinned.BaseRef, r.Pinned.BaseSHA)
+	// Only retargeting is refused; new commits on the base branch are not.
+	if pr.Base.Ref != r.Pinned.BaseRef {
+		return failed("the PR was retargeted from %s to %s since the request; nothing was merged", r.Pinned.BaseRef, pr.Base.Ref)
 	}
 	in := map[string]any{"merge_method": r.Payload.Method, "sha": r.Pinned.HeadSHA}
 	if r.Payload.CommitTitle != "" {

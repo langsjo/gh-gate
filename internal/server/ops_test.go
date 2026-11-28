@@ -123,31 +123,49 @@ func TestMergePinned(t *testing.T) {
 		t.Fatalf("merge body %s", merge)
 	}
 
-	// The base moves after the request: refused before calling merge.
-	id = e.submit("pr", "merge", testRepo, "1", "--method", "merge")
-	run(t, e.work, "git", "checkout", "-q", "-B", "m", "origin/main")
-	e.pushBranch("main")
-	puts := 0
-	for _, c := range e.fake.Calls() {
-		if c.Method == "PUT" {
-			puts++
+	// Retargeting after the request is refused before calling merge.
+	e.pushBranch("base2")
+	retarget := func(base string) {
+		t.Helper()
+		req, _ := http.NewRequest("PATCH", fmt.Sprintf("%s/repositories/%d/pulls/1", e.gh.URL, e.fake.RepoID(testRepo)),
+			strings.NewReader(fmt.Sprintf(`{"base":%q}`, base)))
+		req.Header.Set("Authorization", "Bearer "+testToken)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("retarget: %v %v", err, resp)
 		}
+		resp.Body.Close()
 	}
+	puts := func() int {
+		n := 0
+		for _, c := range e.fake.Calls() {
+			if c.Method == "PUT" {
+				n++
+			}
+		}
+		return n
+	}
+	id = e.submit("pr", "merge", testRepo, "1", "--method", "merge")
+	retarget("base2")
+	before := puts()
 	e.approve(id)
 	code, out = e.wait(id)
-	if code != api.ExitFailed || !strings.Contains(out, "base changed") {
-		t.Fatalf("moved base: %d %s", code, out)
+	if code != api.ExitFailed || !strings.Contains(out, "retargeted from main to base2") {
+		t.Fatalf("retargeted: %d %s", code, out)
 	}
-	for _, c := range e.fake.Calls() {
-		if c.Method == "PUT" {
-			puts--
-		}
+	if puts() != before {
+		t.Fatal("merge called despite retargeting")
 	}
-	if puts != 0 {
-		t.Fatal("merge called despite moved base")
-	}
+	retarget("main")
 
+	// New commits on the base branch after the request do not block the merge.
 	id = e.submit("pr", "merge", testRepo, "1", "--method", "merge")
+	shownBase := e.request(id).Pinned.BaseSHA
+	run(t, e.work, "git", "checkout", "-q", "-B", "m", "origin/main")
+	e.pushBranch("main")
+	if e.remoteTip("refs/heads/main") == shownBase {
+		t.Fatal("base did not move")
+	}
 	e.approve(id)
 	if code, out := e.wait(id); code != 0 {
 		t.Fatalf("merge: %d %s", code, out)

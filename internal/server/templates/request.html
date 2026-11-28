@@ -74,10 +74,10 @@
 <h2>Merge pull request #{{$r.Payload.Number}}: {{$r.Pinned.CurrentTitle}}</h2>
 <dl><dt>Method</dt><dd>{{$r.Payload.Method}}</dd>
 <dt>Head (pinned, atomic)</dt><dd>{{$r.Pinned.HeadSHA}}</dd>
-<dt>Base</dt><dd>{{$r.Pinned.BaseRef}} at {{$r.Pinned.BaseSHA}}</dd>
+<dt>Base</dt><dd>{{$r.Pinned.BaseRef}} <small>at {{$r.Pinned.BaseSHA}} (for information)</small></dd>
 {{with $r.Payload.CommitTitle}}<dt>Commit title</dt><dd>{{.}}</dd>{{end}}
 {{with $r.Payload.CommitMessage}}<dt>Commit message</dt><dd><pre>{{.}}</pre></dd>{{end}}</dl>
-<p class="warn">The head commit is pinned through GitHub's sha parameter. The base is re-checked right before the merge call, which is not atomic: the base can still move between the check and the merge.</p>
+<p class="warn">The head commit is pinned through GitHub's sha parameter. The base branch name is re-checked right before the merge call to detect retargeting. That check is not atomic, and new commits on the base branch are not refused.</p>
 {{end}}
 
 {{if eq $r.Kind "issue-create"}}
