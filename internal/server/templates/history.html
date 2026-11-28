@@ -1,0 +1,23 @@
+{{define "content"}}
+<h1>History</h1>
+<form method="get" action="/history">
+<label>Repository <input name="repo" value="{{.Repo}}"></label>
+<label>State <select name="state"><option value="">any</option>{{$cur := .State}}{{range .States}}<option{{if eq . $cur}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+<button>Search</button>
+</form>
+<table>
+<tr><th>#</th><th>Kind</th><th>Repository</th><th>State</th><th>Decided by</th><th>Requester</th><th>Created</th><th>Finished</th></tr>
+{{range .Requests}}
+<tr>
+<td><a href="/requests/{{.ID}}">#{{.ID}}</a></td>
+<td>{{.Kind}}</td>
+<td>{{.Repo}}</td>
+<td class="state">{{.State}}</td>
+<td>{{.DecidedBy}}{{if .GrantID}} #{{.GrantID}}{{end}}</td>
+<td>{{.RequesterLabel}}</td>
+<td>{{time .CreatedAt}}</td>
+<td>{{time .FinishedAt}}</td>
+</tr>
+{{end}}
+</table>
+{{end}}

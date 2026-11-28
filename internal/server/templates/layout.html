@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gh-gate</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 0 auto; max-width: 1100px; padding: 0 16px 48px; color: #1f2328; background: #fff; }
+nav { display: flex; gap: 16px; align-items: center; padding: 12px 0; border-bottom: 1px solid #d0d7de; margin-bottom: 16px; }
+nav form { margin-left: auto; }
+a { color: #0969da; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #d0d7de; vertical-align: top; }
+pre { background: #f6f8fa; padding: 8px; overflow-x: auto; font-size: 12px; line-height: 1.4; }
+pre span { display: block; white-space: pre; }
+.add { background: #dafbe1; } .del { background: #ffebe9; } .hunk { color: #8250df; } .meta { font-weight: bold; } .commit { font-weight: bold; color: #9a6700; }
+.banner { background: #cf222e; color: #fff; padding: 8px 12px; margin: 8px 0; font-weight: bold; }
+.warn { background: #fff8c5; border: 1px solid #d4a72c; padding: 8px 12px; margin: 8px 0; }
+.untrusted { border: 1px dashed #bf8700; padding: 8px 12px; margin: 8px 0; }
+.untrusted h3 { margin-top: 0; color: #9a6700; }
+.box { border: 1px solid #d0d7de; padding: 8px 12px; margin: 8px 0; }
+.markdown { border: 1px solid #d0d7de; padding: 8px 12px; overflow-x: auto; }
+.markdown img { max-width: 100%; }
+.state { font-weight: bold; }
+form.inline { display: inline; }
+textarea { width: 100%; }
+img.att, video.att { max-width: 480px; max-height: 360px; border: 1px solid #d0d7de; }
+dt { font-weight: bold; } dd { margin: 0 0 6px 0; }
+</style>
+</head>
+<body>
+{{if .Session}}
+<nav>
+<strong>gh-gate</strong>
+<a href="/">Pending</a>
+<a href="/grants">Grants</a>
+<a href="/history">History</a>
+<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{.Session.CSRF}}"><button>Log out</button></form>
+</nav>
+{{end}}
+{{with .TokenWarning}}<div class="warn">{{.}}</div>{{end}}
+{{template "content" .}}
+</body>
+</html>

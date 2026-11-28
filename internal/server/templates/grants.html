@@ -1,0 +1,49 @@
+{{define "content"}}
+<h1>Grants</h1>
+<p>A grant approves matching requests from one requester without asking. Bindings to thread, project or model use agent-written values; they only guard against accidental matches.</p>
+<h2>Active</h2>
+{{if .Active}}
+<table>
+<tr><th>#</th><th>Terms</th><th>Requester</th><th>Source</th><th>Expires</th><th></th></tr>
+{{range .Active}}
+<tr>
+<td>#{{.ID}}</td><td>{{terms .GrantTerms}}</td><td>{{.RequesterLabel}}<br><small>{{.RequesterID}}</small></td><td>{{.Source}}</td><td>{{time .ExpiresAt}}</td>
+<td><form method="post" action="/grants/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.Session.CSRF}}"><button>Revoke</button></form></td>
+</tr>
+{{end}}
+</table>
+{{else}}<p>No active grants.</p>{{end}}
+
+<h2>Create</h2>
+<form method="post" action="/grants" class="box">
+<input type="hidden" name="csrf" value="{{.Session.CSRF}}">
+<p><label>Requester <select name="requester" required>{{range .Requesters}}<option value="{{.ID}}">{{.Label}} ({{.ID}})</option>{{end}}</select></label></p>
+<p><label>Kind <select name="kind">
+<option value="push">push to one branch</option>
+<option value="comment">comments on one PR or issue</option>
+<option value="edit">title/body edits of one PR or issue</option>
+<option value="pr-create">creating PRs in a repository</option>
+<option value="issue-create">creating issues in a repository</option>
+</select></label></p>
+<p><label>Repository <input name="repo" placeholder="owner/name" required></label></p>
+<p><label>Target <input name="target" placeholder="branch for push, number for comment/edit"></label></p>
+<p>Push opt-ins:
+<label><input type="checkbox" name="allow_force"> force pushes</label>
+<label><input type="checkbox" name="allow_delete"> deletion</label>
+<label><input type="checkbox" name="allow_workflows"> .github/workflows/ changes</label></p>
+<p>Optional bindings (agent-written, untrusted):
+<label>thread <input name="thread"></label>
+<label>project <input name="project"></label>
+<label>model <input name="model"></label></p>
+<p><label>Duration <input name="duration" value="4h" size="6"></label> (e.g. 30m, 4h, 7d)</p>
+<p><button>Create grant</button></p>
+</form>
+
+<h2>Expired and revoked</h2>
+<table>
+<tr><th>#</th><th>Terms</th><th>Requester</th><th>Source</th><th>Expired / revoked</th></tr>
+{{range .Inactive}}
+<tr><td>#{{.ID}}</td><td>{{terms .GrantTerms}}</td><td>{{.RequesterLabel}}</td><td>{{.Source}}</td><td>{{if not .RevokedAt.IsZero}}revoked {{time .RevokedAt}}{{else}}expired {{time .ExpiresAt}}{{end}}</td></tr>
+{{end}}
+</table>
+{{end}}

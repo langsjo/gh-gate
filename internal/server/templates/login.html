@@ -1,0 +1,9 @@
+{{define "content"}}
+<h1>gh-gate</h1>
+{{with .Error}}<div class="warn">{{.}}</div>{{end}}
+<form method="post" action="/login">
+<p><label>Username <input name="username" autocomplete="username" required></label></p>
+<p><label>Password <input name="password" type="password" autocomplete="current-password" required></label></p>
+<p><button>Log in</button></p>
+</form>
+{{end}}

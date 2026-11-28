@@ -1,0 +1,174 @@
+{{define "diff"}}<pre>{{range .}}<span class="{{.Class}}">{{.Text}}</span>{{end}}</pre>{{end}}
+{{define "content"}}
+{{$r := .R}}
+<h1>#{{$r.ID}} {{$r.Kind}} in {{$r.Repo}}</h1>
+<p>State: <span class="state">{{$r.State}}</span>
+{{if eq $r.State "pending"}} &middot; expires {{time $r.ExpiresAt}}{{end}}
+{{if eq $r.DecidedBy "grant"}} &middot; approved by grant #{{$r.GrantID}}{{else if $r.DecidedBy}} &middot; decided by owner{{end}}</p>
+
+<div class="box">
+<h3>Requester (verified by the gate)</h3>
+<dl><dt>Identity</dt><dd>{{$r.RequesterLabel}} <small>({{$r.RequesterID}})</small></dd>
+<dt>Caller IP</dt><dd>{{$r.CallerIP}}</dd>
+<dt>Created</dt><dd>{{time $r.CreatedAt}}</dd>
+<dt>Repository id</dt><dd>{{$r.RepoID}}</dd></dl>
+</div>
+
+<div class="untrusted">
+<h3>Written by the agent (untrusted)</h3>
+<dl><dt>Thread</dt><dd>{{$r.Fields.Thread}}</dd>
+<dt>Project</dt><dd>{{$r.Fields.Project}}</dd>
+<dt>Model</dt><dd>{{$r.Fields.Model}}</dd>
+<dt>Why</dt><dd>{{$r.Fields.Why}}</dd></dl>
+</div>
+
+{{with .Prev}}
+<div class="box">
+<h3>Revision of <a href="/requests/{{.ID}}">#{{.ID}}</a> ({{.State}})</h3>
+{{if .Reason}}<p>Deny reason: {{.Reason}}</p>{{end}}
+{{with $.Changes}}{{range .}}<h4>{{.Field}} changed</h4>{{template "diff" .Diff}}{{end}}{{end}}
+{{with $.RangeDiff}}<h4>Range-diff against #{{$r.Revises}}</h4><pre>{{.}}</pre>{{end}}
+</div>
+{{end}}
+
+{{if eq $r.Kind "push"}}
+<h2>Push to {{$r.Payload.Ref}}</h2>
+{{if $r.Pinned.Delete}}<div class="banner">Deletes {{$r.Payload.Ref}}</div>{{end}}
+{{if $r.Pinned.Force}}<div class="banner">Force update: not a fast-forward of the current tip</div>{{end}}
+{{if $r.Pinned.Tag}}<div class="banner">Tag</div>{{end}}
+{{if $r.Pinned.Workflows}}<div class="banner">Changes under .github/workflows/</div>{{end}}
+<dl>
+<dt>Current tip (lease)</dt><dd>{{if $r.Pinned.Old}}{{$r.Pinned.Old}}{{else}}(ref does not exist){{end}}</dd>
+{{if $r.Pinned.New}}<dt>New object</dt><dd>{{$r.Pinned.New}}{{if ne $r.Pinned.New $r.Pinned.Peeled}} (tag object; commit {{$r.Pinned.Peeled}}){{end}}</dd>{{end}}
+{{if $r.Pinned.Base}}<dt>Net diff base</dt><dd>{{$r.Pinned.Base}}</dd>{{end}}
+</dl>
+{{if eq $r.State "reserved"}}<p>Waiting for the upload.</p>{{end}}
+{{with .Displaced}}<h3>Displaced commits ({{len $r.Pinned.Displaced}})</h3>{{template "diff" (patch .)}}{{end}}
+{{with .Commits}}<h3>Incoming commits ({{len $r.Pinned.Commits}})</h3>{{template "diff" (patch .)}}{{end}}
+{{with .NetDiff}}<h3>Net diff</h3>{{template "diff" (patch .)}}{{end}}
+{{end}}
+
+{{if eq $r.Kind "pr-create"}}
+<h2>Create pull request</h2>
+<dl><dt>Base</dt><dd>{{deref $r.Payload.Base}} <small>at {{$r.Pinned.BaseSHA}} (for information; GitHub uses the live tip)</small></dd>
+<dt>Head</dt><dd>{{$r.Payload.Head}} <small>at {{if $r.Pinned.HeadSHA}}{{$r.Pinned.HeadSHA}}{{else}}unknown{{end}} (for information; GitHub uses the live tip)</small></dd>
+<dt>Draft</dt><dd>{{if $r.Payload.Draft}}{{if deref_bool $r.Payload.Draft}}yes{{else}}no{{end}}{{else}}no{{end}}</dd>
+<dt>Title</dt><dd>{{deref $r.Payload.Title}}</dd></dl>
+{{end}}
+
+{{if eq $r.Kind "pr-edit"}}
+<h2>Edit pull request #{{$r.Payload.Number}}</h2>
+<p>Current title: {{$r.Pinned.CurrentTitle}}</p>
+{{if $r.Payload.Title}}<h3>Title</h3>{{template "diff" (textdiff $r.Pinned.CurrentTitle (deref $r.Payload.Title))}}{{end}}
+{{if $r.Payload.Base}}<div class="banner">Changes the base from {{$r.Pinned.BaseRef}} to {{deref $r.Payload.Base}}</div>{{end}}
+{{if $r.Payload.State}}<div class="banner">Sets state to {{deref $r.Payload.State}}</div>{{end}}
+{{if $r.Payload.Body}}<h3>Body changes</h3>{{template "diff" (textdiff $r.Pinned.CurrentBody (deref $r.Payload.Body))}}{{end}}
+{{end}}
+
+{{if eq $r.Kind "pr-draft"}}
+<h2>Pull request #{{$r.Payload.Number}}: {{$r.Pinned.CurrentTitle}}</h2>
+<p>{{if deref_bool $r.Payload.Draft}}Convert to draft.{{else}}Mark ready for review.{{end}}</p>
+{{end}}
+
+{{if eq $r.Kind "pr-merge"}}
+<h2>Merge pull request #{{$r.Payload.Number}}: {{$r.Pinned.CurrentTitle}}</h2>
+<dl><dt>Method</dt><dd>{{$r.Payload.Method}}</dd>
+<dt>Head (pinned, atomic)</dt><dd>{{$r.Pinned.HeadSHA}}</dd>
+<dt>Base</dt><dd>{{$r.Pinned.BaseRef}} at {{$r.Pinned.BaseSHA}}</dd>
+{{with $r.Payload.CommitTitle}}<dt>Commit title</dt><dd>{{.}}</dd>{{end}}
+{{with $r.Payload.CommitMessage}}<dt>Commit message</dt><dd><pre>{{.}}</pre></dd>{{end}}</dl>
+<p class="warn">The head commit is pinned through GitHub's sha parameter. The base is re-checked right before the merge call, which is not atomic: the base can still move between the check and the merge.</p>
+{{end}}
+
+{{if eq $r.Kind "issue-create"}}
+<h2>Create issue</h2>
+<dl><dt>Title</dt><dd>{{deref $r.Payload.Title}}</dd></dl>
+{{end}}
+
+{{if eq $r.Kind "issue-edit"}}
+<h2>Edit issue #{{$r.Payload.Number}}: {{$r.Pinned.CurrentTitle}}</h2>
+<h3>Body changes</h3>{{template "diff" (textdiff $r.Pinned.CurrentBody (deref $r.Payload.Body))}}
+{{end}}
+
+{{if eq $r.Kind "comment"}}
+<h2>Comment on {{if $r.Pinned.IsPR}}pull request{{else}}issue{{end}} #{{$r.Payload.Number}}: {{$r.Pinned.CurrentTitle}}</h2>
+{{end}}
+
+{{with .Body}}<h3>Body as it will be posted (rendered)</h3><div class="markdown">{{.}}</div>
+<details><summary>Raw Markdown</summary><pre>{{deref $r.Payload.Body}}</pre></details>{{end}}
+
+{{with .Attachments}}
+<h3>Attachments, uploaded to GitHub only after approval</h3>
+{{range .}}<div class="box"><p>{{.Name}} ({{.ContentType}}, {{.Size}} bytes){{with .Alt}}, alt: {{.}}{{end}}</p>
+{{if .Video}}<video class="att" src="{{.URL}}" controls preload="metadata"></video>{{else}}<img class="att" src="{{.URL}}" alt="{{.Alt}}">{{end}}</div>{{end}}
+{{end}}
+
+{{if eq $r.Kind "grant"}}{{with $r.Payload.Grant}}
+<h2>Grant request</h2>
+<p>Proposed: {{terms .}}</p>
+{{end}}{{end}}
+
+{{if eq $r.State "pending"}}
+<h2>Decision</h2>
+{{if eq $r.Kind "grant"}}{{with $.Grant}}
+<form method="post" action="/requests/{{$r.ID}}/approve" class="box">
+<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
+<input type="hidden" name="hash" value="{{$r.ContentHash}}">
+<p>You may shorten the duration, remove opt-ins or add bindings before approving.</p>
+<p><label>Duration <input name="duration" value="{{dur .DurationSeconds}}" size="10"></label> (at most {{dur .DurationSeconds}})</p>
+{{if .AllowForce}}<p><label><input type="checkbox" name="allow_force" checked> allow force pushes</label></p>{{end}}
+{{if .AllowDelete}}<p><label><input type="checkbox" name="allow_delete" checked> allow deletion</label></p>{{end}}
+{{if .AllowWorkflows}}<p><label><input type="checkbox" name="allow_workflows" checked> allow .github/workflows/ changes</label></p>{{end}}
+<p>Bind to the requester's agent-written fields:
+<label><input type="checkbox" name="bind_thread"{{if .Thread}} checked{{end}}> thread</label>
+<label><input type="checkbox" name="bind_project"{{if .Project}} checked{{end}}> project</label>
+<label><input type="checkbox" name="bind_model"{{if .Model}} checked{{end}}> model</label></p>
+<p><button>Approve grant</button></p>
+</form>
+{{end}}{{else}}
+<form method="post" action="/requests/{{$r.ID}}/approve" class="inline">
+<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
+<input type="hidden" name="hash" value="{{$r.ContentHash}}">
+<button>Approve exactly as shown</button>
+</form>
+{{with $.Similar}}
+<form method="post" action="/requests/{{$r.ID}}/approve" class="box">
+<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
+<input type="hidden" name="hash" value="{{$r.ContentHash}}">
+<input type="hidden" name="grant" value="on">
+<p>Approve and allow similar for
+<select name="duration"><option>1h</option><option selected>4h</option><option>24h</option><option>7d</option></select></p>
+<p>Grant terms: {{terms .}}, from {{$r.RequesterLabel}} ({{$r.RequesterID}}).</p>
+<p>Also bind to (agent-written, untrusted):
+<label><input type="checkbox" name="bind_thread"> thread "{{$r.Fields.Thread}}"</label>
+<label><input type="checkbox" name="bind_project"> project "{{$r.Fields.Project}}"</label>
+<label><input type="checkbox" name="bind_model"> model "{{$r.Fields.Model}}"</label></p>
+<p><button>Approve and create grant</button></p>
+</form>
+{{end}}
+{{end}}
+<form method="post" action="/requests/{{$r.ID}}/deny" class="box">
+<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
+<p><label>Deny reason (shown to the agent)<br><textarea name="reason" rows="3"></textarea></label></p>
+<p><button>Deny</button></p>
+</form>
+{{end}}
+
+{{if or $r.Result.URL $r.Result.SHA $r.Result.Error $r.Result.Note $r.Reason $r.Result.Grant}}
+<h2>Outcome</h2>
+<dl>
+{{with $r.Reason}}<dt>Deny reason</dt><dd>{{.}}</dd>{{end}}
+{{with $r.Result.URL}}<dt>URL</dt><dd>{{.}}</dd>{{end}}
+{{with $r.Result.SHA}}<dt>SHA</dt><dd>{{.}}</dd>{{end}}
+{{with $r.Result.Note}}<dt>Note</dt><dd>{{.}}</dd>{{end}}
+{{with $r.Result.Error}}<dt>Error</dt><dd>{{.}}</dd>{{end}}
+{{with $r.Result.Grant}}<dt>Grant created</dt><dd>#{{$r.GrantID}}: {{terms .}}</dd>{{end}}
+{{with $r.Result.Changed}}<dt>Owner changes</dt><dd>{{range .}}{{.}}<br>{{end}}</dd>{{end}}
+</dl>
+{{end}}
+
+<h2>Audit log</h2>
+<table>
+{{range .Events}}<tr><td>{{time .At}}</td><td>{{.Event}}</td><td>{{.Detail}}{{if .Grant}} (grant #{{.Grant}}){{end}}</td></tr>{{end}}
+</table>
+{{end}}

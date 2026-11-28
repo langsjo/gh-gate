@@ -1,0 +1,543 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"embed"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"html/template"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/microcosm-cc/bluemonday"
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/extension"
+
+	"github.com/langsjo/gh-gate/internal/api"
+)
+
+//go:embed templates/*.html
+var templateFS embed.FS
+
+const sessionCookie = "gh_gate_session"
+const sessionLifetime = 30 * 24 * time.Hour
+
+var (
+	md        = goldmark.New(goldmark.WithExtensions(extension.GFM))
+	sanitizer = bluemonday.UGCPolicy()
+)
+
+func (s *Server) templates() map[string]*template.Template {
+	funcs := template.FuncMap{
+		"short": func(sha string) string {
+			if len(sha) > 12 {
+				return sha[:12]
+			}
+			return sha
+		},
+		"time": func(t time.Time) string {
+			if t.IsZero() {
+				return ""
+			}
+			return t.Local().Format("2006-01-02 15:04:05")
+		},
+		"patch":    patchLines,
+		"textdiff": diffText,
+		"deref": func(p *string) string {
+			if p == nil {
+				return ""
+			}
+			return *p
+		},
+		"deref_bool": func(p *bool) bool { return p != nil && *p },
+		"terms":      describeTerms,
+		"dur":        func(sec int64) string { return (time.Duration(sec) * time.Second).String() },
+	}
+	pages := map[string]*template.Template{}
+	for _, name := range []string{"login", "pending", "request", "grants", "history"} {
+		pages[name] = template.Must(template.New("layout.html").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/"+name+".html"))
+	}
+	return pages
+}
+
+// renderMarkdown renders agent-written Markdown as sanitized HTML, with
+// attachment references pointing at the gate's copies.
+func renderMarkdown(body string, reqID int64) template.HTML {
+	body = rePlaceholder.ReplaceAllStringFunc(body, func(m string) string {
+		return fmt.Sprintf("/attachments/%d/%s", reqID, strings.TrimPrefix(m, api.AttachmentScheme))
+	})
+	var buf bytes.Buffer
+	if err := md.Convert([]byte(body), &buf); err != nil {
+		return template.HTML(template.HTMLEscapeString(body))
+	}
+	return template.HTML(sanitizer.SanitizeBytes(buf.Bytes()))
+}
+
+type session struct {
+	CSRF string
+}
+
+func randomToken() string {
+	b := make([]byte, 32)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func hashToken(t string) string {
+	sum := sha256.Sum256([]byte(t))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *Server) session(r *http.Request) *session {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil || c.Value == "" {
+		return nil
+	}
+	var sess session
+	err = s.db.QueryRowContext(r.Context(), `SELECT csrf FROM sessions WHERE token_hash = ? AND expires_at > ?`,
+		hashToken(c.Value), s.now().Unix()).Scan(&sess.CSRF)
+	if err != nil {
+		return nil
+	}
+	return &sess
+}
+
+func securityHeaders(w http.ResponseWriter) {
+	h := w.Header()
+	h.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cache-Control", "no-store")
+}
+
+type uiHandler func(w http.ResponseWriter, r *http.Request, sess *session) error
+
+// UIHandler serves the approval UI.
+func (s *Server) UIHandler() http.Handler {
+	pages := s.templates()
+	mux := http.NewServeMux()
+	render := func(w http.ResponseWriter, r *http.Request, name string, sess *session, data map[string]any) error {
+		if data == nil {
+			data = map[string]any{}
+		}
+		data["Session"] = sess
+		if exp := s.tokenExpiry.Load(); exp != 0 {
+			left := time.Unix(exp, 0).Sub(s.now())
+			if left < 14*24*time.Hour {
+				data["TokenWarning"] = fmt.Sprintf("The GitHub token expires %s (in %d days).", time.Unix(exp, 0).Local().Format("2006-01-02 15:04"), int(left.Hours()/24))
+			}
+		}
+		var buf bytes.Buffer
+		if err := pages[name].Execute(&buf, data); err != nil {
+			return err
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, err := w.Write(buf.Bytes())
+		return err
+	}
+	auth := func(h uiHandler) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			sess := s.session(r)
+			if sess == nil {
+				if r.Method == "GET" {
+					http.Redirect(w, r, "/login", http.StatusSeeOther)
+				} else {
+					http.Error(w, "not logged in", 403)
+				}
+				return
+			}
+			if r.Method == "POST" {
+				r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+				if subtle.ConstantTimeCompare([]byte(r.PostFormValue("csrf")), []byte(sess.CSRF)) != 1 {
+					http.Error(w, "invalid CSRF token", 403)
+					return
+				}
+			}
+			if err := h(w, r, sess); err != nil {
+				status := 500
+				var he *httpError
+				if errors.As(err, &he) {
+					status = he.status
+				} else if errors.Is(err, errClaimLost) {
+					status = 409
+				} else if errors.Is(err, errNotFound) {
+					status = 404
+				} else {
+					s.log.Printf("UI %s %s: %v", r.Method, r.URL.Path, err)
+				}
+				http.Error(w, err.Error(), status)
+			}
+		}
+	}
+
+	mux.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) {
+		render(w, r, "login", nil, nil)
+	})
+	mux.HandleFunc("POST /login", func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		ip, err := callerIP(r, s.cfg.TrustedProxies)
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		if !s.loginLimit.allow(ip.String(), s.now()) || !s.loginLimit.allow("*global*", s.now()) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			render(w, r, "login", nil, map[string]any{"Error": "Too many login attempts; wait a minute."})
+			return
+		}
+		user, pass := r.PostFormValue("username"), r.PostFormValue("password")
+		okUser := subtle.ConstantTimeCompare([]byte(user), []byte(s.cfg.UIUser)) == 1
+		okPass := verifyPassword(s.passwordHash, pass)
+		if !okUser || !okPass {
+			w.WriteHeader(http.StatusUnauthorized)
+			render(w, r, "login", nil, map[string]any{"Error": "Wrong username or password."})
+			return
+		}
+		tok := randomToken()
+		if _, err := s.db.ExecContext(r.Context(), `INSERT INTO sessions (token_hash, csrf, expires_at) VALUES (?, ?, ?)`,
+			hashToken(tok), randomToken(), s.now().Add(sessionLifetime).Unix()); err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		http.SetCookie(w, &http.Cookie{
+			Name: sessionCookie, Value: tok, Path: "/", MaxAge: int(sessionLifetime.Seconds()),
+			HttpOnly: true, Secure: s.cfg.SecureCookie, SameSite: http.SameSiteStrictMode,
+		})
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+	})
+	mux.HandleFunc("POST /logout", auth(func(w http.ResponseWriter, r *http.Request, sess *session) error {
+		if c, err := r.Cookie(sessionCookie); err == nil {
+			s.db.ExecContext(r.Context(), `DELETE FROM sessions WHERE token_hash = ?`, hashToken(c.Value))
+		}
+		http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: s.cfg.SecureCookie, SameSite: http.SameSiteStrictMode})
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return nil
+	}))
+
+	mux.HandleFunc("GET /{$}", auth(func(w http.ResponseWriter, r *http.Request, sess *session) error {
+		rows, err := s.listRequests(r.Context(), `state = ? ORDER BY id DESC`, api.StatePending)
+		if err != nil {
+			return err
+		}
+		return render(w, r, "pending", sess, map[string]any{"Requests": rows})
+	}))
+
+	mux.HandleFunc("GET /requests/{id}", auth(func(w http.ResponseWriter, r *http.Request, sess *session) error {
+		data, err := s.requestPage(r.Context(), r.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		return render(w, r, "request", sess, data)
+	}))
+
+	mux.HandleFunc("POST /requests/{id}/approve", auth(func(w http.ResponseWriter, r *http.Request, sess *session) error {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			return errNotFound
+		}
+		req, err := s.getRequest(r.Context(), id)
+		if err != nil {
+			return err
+		}
+		hash := r.PostFormValue("hash")
+		switch {
+		case req.Kind == api.KindGrant:
+			if req.Payload.Grant == nil {
+				return errf(400, "grant request has no terms")
+			}
+			eff := *req.Payload.Grant
+			if eff.DurationSeconds, err = parseDurationField(r.PostFormValue("duration")); err != nil {
+				return err
+			}
+			eff.AllowForce = eff.AllowForce && r.PostFormValue("allow_force") == "on"
+			eff.AllowDelete = eff.AllowDelete && r.PostFormValue("allow_delete") == "on"
+			eff.AllowWorkflows = eff.AllowWorkflows && r.PostFormValue("allow_workflows") == "on"
+			bindFields(&eff, r, req.Fields)
+			if _, err := s.approveGrantRequest(r.Context(), id, hash, &eff); err != nil {
+				return err
+			}
+		case r.PostFormValue("grant") == "on":
+			terms := termsFor(req)
+			if terms == nil {
+				return errf(400, "no grant kind covers this request")
+			}
+			if terms.DurationSeconds, err = parseDurationField(r.PostFormValue("duration")); err != nil {
+				return err
+			}
+			bindFields(terms, r, req.Fields)
+			if _, err := s.approve(r.Context(), id, hash, terms); err != nil {
+				return err
+			}
+		default:
+			if _, err := s.approve(r.Context(), id, hash, nil); err != nil {
+				return err
+			}
+		}
+		http.Redirect(w, r, fmt.Sprintf("/requests/%d", id), http.StatusSeeOther)
+		return nil
+	}))
+
+	mux.HandleFunc("POST /requests/{id}/deny", auth(func(w http.ResponseWriter, r *http.Request, sess *session) error {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			return errNotFound
+		}
+		if err := s.deny(r.Context(), id, strings.TrimSpace(r.PostFormValue("reason"))); err != nil {
+			return err
+		}
+		http.Redirect(w, r, fmt.Sprintf("/requests/%d", id), http.StatusSeeOther)
+		return nil
+	}))
+
+	mux.HandleFunc("GET /grants", auth(func(w http.ResponseWriter, r *http.Request, sess *session) error {
+		grants, err := s.listGrantsTx(r.Context(), s.db, `1 ORDER BY id DESC`)
+		if err != nil {
+			return err
+		}
+		var active, inactive []*grant
+		for _, g := range grants {
+			if g.active(s.now()) {
+				active = append(active, g)
+			} else {
+				inactive = append(inactive, g)
+			}
+		}
+		type requester struct{ ID, Label string }
+		var reqs []requester
+		rows, err := s.db.QueryContext(r.Context(), `SELECT requester_id, max(requester_label) FROM requests GROUP BY requester_id ORDER BY max(id) DESC`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var q requester
+			rows.Scan(&q.ID, &q.Label)
+			reqs = append(reqs, q)
+		}
+		rows.Close()
+		return render(w, r, "grants", sess, map[string]any{"Active": active, "Inactive": inactive, "Requesters": reqs})
+	}))
+
+	mux.HandleFunc("POST /grants", auth(func(w http.ResponseWriter, r *http.Request, sess *session) error {
+		t := &api.GrantTerms{
+			Kind: r.PostFormValue("kind"), Repo: strings.TrimSpace(r.PostFormValue("repo")),
+			AllowForce: r.PostFormValue("allow_force") == "on", AllowDelete: r.PostFormValue("allow_delete") == "on",
+			AllowWorkflows: r.PostFormValue("allow_workflows") == "on",
+			Thread:         strings.TrimSpace(r.PostFormValue("thread")), Project: strings.TrimSpace(r.PostFormValue("project")),
+			Model: strings.TrimSpace(r.PostFormValue("model")),
+		}
+		target := strings.TrimSpace(r.PostFormValue("target"))
+		switch t.Kind {
+		case api.GrantPush:
+			t.Ref = target
+			if !strings.HasPrefix(t.Ref, "refs/") {
+				t.Ref = "refs/heads/" + t.Ref
+			}
+		case api.GrantComment, api.GrantEdit:
+			n, err := strconv.Atoi(strings.TrimPrefix(target, "#"))
+			if err != nil {
+				return errf(400, "target must be a PR or issue number")
+			}
+			t.Number = n
+		}
+		var err error
+		if t.DurationSeconds, err = parseDurationField(r.PostFormValue("duration")); err != nil {
+			return err
+		}
+		requester := r.PostFormValue("requester")
+		var label string
+		if err := s.db.QueryRowContext(r.Context(), `SELECT requester_label FROM requests WHERE requester_id = ? ORDER BY id DESC LIMIT 1`, requester).Scan(&label); err != nil {
+			return errf(400, "unknown requester")
+		}
+		if !reRepo.MatchString(t.Repo) {
+			return errf(400, "repository must be owner/name")
+		}
+		repo, err := s.gh.repoByName(r.Context(), t.Repo)
+		if err != nil {
+			return errf(400, "resolve %s: %v", t.Repo, err)
+		}
+		t.RepoID = repo.ID
+		if _, err := s.insertGrant(r.Context(), s.db, t, requester, label, "grants page"); err != nil {
+			return err
+		}
+		http.Redirect(w, r, "/grants", http.StatusSeeOther)
+		return nil
+	}))
+
+	mux.HandleFunc("POST /grants/{id}/revoke", auth(func(w http.ResponseWriter, r *http.Request, sess *session) error {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			return errNotFound
+		}
+		if err := s.revokeGrant(r.Context(), id); err != nil {
+			return err
+		}
+		http.Redirect(w, r, "/grants", http.StatusSeeOther)
+		return nil
+	}))
+
+	mux.HandleFunc("GET /history", auth(func(w http.ResponseWriter, r *http.Request, sess *session) error {
+		repo, state := strings.TrimSpace(r.URL.Query().Get("repo")), r.URL.Query().Get("state")
+		where, args := "1", []any{}
+		if repo != "" {
+			where += ` AND repo LIKE ? ESCAPE '\'`
+			args = append(args, "%"+strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(repo)+"%")
+		}
+		if state != "" {
+			where += " AND state = ?"
+			args = append(args, state)
+		}
+		rows, err := s.listRequests(r.Context(), where+" ORDER BY id DESC LIMIT 500", args...)
+		if err != nil {
+			return err
+		}
+		return render(w, r, "history", sess, map[string]any{"Requests": rows, "Repo": repo, "State": state,
+			"States": []string{api.StateReserved, api.StatePending, api.StateExecuting, api.StateDone, api.StateNoop, api.StateDenied,
+				api.StateFailed, api.StateUnknown, api.StateExpired, api.StateCancelled}})
+	}))
+
+	mux.HandleFunc("GET /attachments/{id}/{idx}", auth(func(w http.ResponseWriter, r *http.Request, sess *session) error {
+		id, err1 := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		idx, err2 := strconv.Atoi(r.PathValue("idx"))
+		if err1 != nil || err2 != nil {
+			return errNotFound
+		}
+		req, err := s.getRequest(r.Context(), id)
+		if err != nil {
+			return err
+		}
+		for _, a := range req.Attachments {
+			if a.Idx != idx {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(s.attachmentDir(id), strconv.Itoa(idx)))
+			if err != nil {
+				return errNotFound
+			}
+			h := w.Header()
+			h.Set("Content-Type", a.ContentType)
+			h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": a.Name}))
+			h.Set("X-Content-Type-Options", "nosniff")
+			h.Set("Content-Security-Policy", "sandbox; default-src 'none'")
+			w.Write(data)
+			return nil
+		}
+		return errNotFound
+	}))
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		securityHeaders(w)
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func parseDurationField(v string) (int64, error) {
+	d, err := time.ParseDuration(strings.TrimSpace(v))
+	if err != nil {
+		if days, err2 := strconv.Atoi(strings.TrimSuffix(strings.TrimSpace(v), "d")); err2 == nil && strings.HasSuffix(v, "d") {
+			d, err = time.Duration(days)*24*time.Hour, nil
+		}
+	}
+	if err != nil || d <= 0 {
+		return 0, errf(400, "invalid duration %q", v)
+	}
+	return int64(d / time.Second), nil
+}
+
+func bindFields(t *api.GrantTerms, r *http.Request, f api.Fields) {
+	if r.PostFormValue("bind_thread") == "on" {
+		t.Thread = f.Thread
+	}
+	if r.PostFormValue("bind_project") == "on" {
+		t.Project = f.Project
+	}
+	if r.PostFormValue("bind_model") == "on" {
+		t.Model = f.Model
+	}
+}
+
+type attachmentView struct {
+	attachment
+	URL   string
+	Video bool
+}
+
+// requestPage gathers everything the request page shows.
+func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any, error) {
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil {
+		return nil, errNotFound
+	}
+	r, err := s.getRequest(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	data := map[string]any{"R": r, "Now": s.now()}
+	if r.Payload.Body != nil {
+		data["Body"] = renderMarkdown(*r.Payload.Body, r.ID)
+	}
+	var atts []attachmentView
+	for _, a := range r.Attachments {
+		atts = append(atts, attachmentView{a, fmt.Sprintf("/attachments/%d/%d", r.ID, a.Idx), strings.HasPrefix(a.ContentType, "video/")})
+	}
+	data["Attachments"] = atts
+	if r.Kind == api.KindPush && !r.Pinned.Delete && r.Pinned.New != "" {
+		data["Commits"] = s.showCommits(ctx, r.ID, r.Pinned.Commits, true)
+		data["Displaced"] = s.showCommits(ctx, r.ID, r.Pinned.Displaced, false)
+		data["NetDiff"] = s.netDiff(ctx, r.ID, r.Pinned.Base, r.Pinned.Peeled)
+	}
+	if r.Revises != 0 {
+		if prev, err := s.getRequest(ctx, r.Revises); err == nil {
+			data["Prev"] = prev
+			switch {
+			case r.Kind == api.KindPush && prev.Pinned.Peeled != "" && r.Pinned.Peeled != "":
+				data["RangeDiff"] = s.rangeDiff(ctx, prev, r)
+			case r.Kind != api.KindPush:
+				type change struct {
+					Field string
+					Diff  []diffLine
+				}
+				var changes []change
+				deref := func(p *string) string {
+					if p == nil {
+						return ""
+					}
+					return *p
+				}
+				for _, f := range []struct{ name, a, b string }{
+					{"title", deref(prev.Payload.Title), deref(r.Payload.Title)},
+					{"body", deref(prev.Payload.Body), deref(r.Payload.Body)},
+					{"base", deref(prev.Payload.Base), deref(r.Payload.Base)},
+					{"head", prev.Payload.Head, r.Payload.Head},
+				} {
+					if f.a != f.b {
+						changes = append(changes, change{f.name, diffText(f.a, f.b)})
+					}
+				}
+				data["Changes"] = changes
+			}
+		}
+	}
+	if r.State == api.StatePending {
+		if t := termsFor(r); t != nil {
+			data["Similar"] = t
+		}
+		if r.Kind == api.KindGrant && r.Payload.Grant != nil {
+			data["Grant"] = r.Payload.Grant
+		}
+	}
+	if evs, err := s.events(ctx, `request_id = ? ORDER BY id`, r.ID); err == nil {
+		data["Events"] = evs
+	}
+	return data, nil
+}

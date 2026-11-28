@@ -1,0 +1,21 @@
+{{define "content"}}
+<h1>Pending requests</h1>
+{{if .Requests}}
+<table>
+<tr><th>#</th><th>Kind</th><th>Repository</th><th>Requester</th><th>Project (agent-written)</th><th>Thread (agent-written)</th><th>Created</th></tr>
+{{range .Requests}}
+<tr>
+<td><a href="/requests/{{.ID}}">#{{.ID}}</a></td>
+<td>{{.Kind}}{{if .Pinned.Force}} <strong>force</strong>{{end}}{{if .Pinned.Delete}} <strong>delete</strong>{{end}}</td>
+<td>{{.Repo}}</td>
+<td>{{.RequesterLabel}}</td>
+<td>{{.Fields.Project}}</td>
+<td>{{.Fields.Thread}}</td>
+<td>{{time .CreatedAt}}</td>
+</tr>
+{{end}}
+</table>
+{{else}}
+<p>Nothing is waiting for a decision.</p>
+{{end}}
+{{end}}
