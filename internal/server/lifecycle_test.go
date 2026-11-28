@@ -146,6 +146,20 @@ func TestUnknownOutcomeOnTransportError(t *testing.T) {
 	if code != api.ExitFailed || !strings.Contains(out, "Resource not accessible") {
 		t.Fatalf("wait: %d %s", code, out)
 	}
+	// A server error from GitHub does not say whether the write happened.
+	e.fake.Before = func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/issues") {
+			w.WriteHeader(502)
+			w.Write([]byte(`{"message":"Server Error"}`))
+			return true
+		}
+		return false
+	}
+	id = e.submit("issue", "create", testRepo, "--title", "Bad gateway")
+	e.approve(id)
+	if code, out = e.wait(id); code != api.ExitUnknown {
+		t.Fatalf("wait after 502: %d %s", code, out)
+	}
 }
 
 func TestCancelListAndLimits(t *testing.T) {

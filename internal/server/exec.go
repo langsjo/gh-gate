@@ -140,8 +140,9 @@ func (s *Server) execute(id int64) {
 
 // outcome classifies an error from a GitHub write.
 func outcome(err error) (string, Result) {
+	// A 5xx does not tell whether GitHub applied the write.
 	var ae *apiError
-	if errors.As(err, &ae) {
+	if errors.As(err, &ae) && ae.Status < 500 {
 		return api.StateFailed, Result{Error: ae.Error()}
 	}
 	return api.StateUnknown, Result{Error: fmt.Sprintf("%v; the call may have reached GitHub, check before resubmitting", err)}
