@@ -1,0 +1,366 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/langsjo/gh-gate/internal/api"
+)
+
+func TestPushApprove(t *testing.T) {
+	e := newEnv(t)
+	sha := commit(t, e.work, testName, testEmail, "a.txt", "a\n", "add a")
+	id := e.submit("push", testRepo, "HEAD:main")
+	mustState(t, e, id, api.StatePending)
+	r := e.request(id)
+	if r.Pinned.New != sha || r.Pinned.Force || r.Pinned.Delete || len(r.Pinned.Commits) != 1 || r.Pinned.Commits[0] != sha {
+		t.Fatalf("pinned %+v", r.Pinned)
+	}
+	page := e.page(id)
+	for _, want := range []string{"add a", "+a", "Incoming commits (1)", "Net diff", "Written by the agent (untrusted)"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("request page lacks %q", want)
+		}
+	}
+	if e.remoteTip("refs/heads/main") == sha {
+		t.Fatal("pushed before approval")
+	}
+	e.approve(id)
+	code, out := e.wait(id)
+	if code != 0 || !strings.Contains(out, sha) {
+		t.Fatalf("wait: %d %s", code, out)
+	}
+	if got := e.remoteTip("refs/heads/main"); got != sha {
+		t.Fatalf("main at %s, want %s", got, sha)
+	}
+	// The push leaves no remote, config or refs in the agent's repository.
+	if refs := run(t, e.work, "git", "for-each-ref", "--format=%(refname)"); strings.Contains(refs, "gh-gate") {
+		t.Fatalf("agent repo has gate refs: %s", refs)
+	}
+	if cfg := run(t, e.work, "git", "config", "--list", "--local"); strings.Contains(cfg, e.api.URL) {
+		t.Fatalf("agent config mentions the gate: %s", cfg)
+	}
+}
+
+func TestPushWaitFlagAndLargePack(t *testing.T) {
+	e := newEnv(t)
+	// Over git's default 1 MiB post buffer, so the pack is sent chunked.
+	big := make([]byte, 3<<20)
+	for i := range big {
+		big[i] = byte(i*7919 + i/13)
+	}
+	os.WriteFile(filepath.Join(e.work, "big.bin"), big, 0o644)
+	run(t, e.work, "git", "add", "big.bin")
+	run(t, e.work, "git", "commit", "-q", "-m", "big")
+	sha := run(t, e.work, "git", "rev-parse", "HEAD")
+	done := make(chan struct{})
+	var code int
+	var out string
+	go func() {
+		defer close(done)
+		var errs string
+		code, out, errs = e.gate(append([]string{"push", testRepo, "HEAD:feature", "--wait"}, e.fields...)...)
+		out += errs
+	}()
+	var id int64
+	for id == 0 {
+		rows, _ := e.srv.listRequests(t.Context(), `state = ?`, api.StatePending)
+		if len(rows) == 1 {
+			id = rows[0].ID
+		}
+	}
+	e.approve(id)
+	<-done
+	if code != 0 || e.remoteTip("refs/heads/feature") != sha {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+}
+
+func TestAdvertisementDisclosesOnlyTarget(t *testing.T) {
+	e := newEnv(t)
+	main := e.remoteTip("refs/heads/main")
+	others := map[string]string{
+		"other":       e.remoteTip("refs/heads/other"),
+		"tag object":  e.remoteTip("refs/tags/v0.1"),
+		"tag peeled":  e.remoteTip("refs/tags/v0.1^{}"),
+		"main parent": e.remoteTip("refs/heads/main~1"),
+	}
+	check := func(ref, wantTip string) {
+		t.Helper()
+		var body bytes.Buffer
+		json.NewEncoder(&body).Encode(api.CreateRequest{Kind: api.KindPush, Repo: testRepo,
+			Fields: api.Fields{Thread: "t", Project: "p", Why: "w", Model: "m"}, Payload: api.Payload{Ref: ref}})
+		resp, err := http.Post(e.api.URL+"/api/requests", "application/json", &body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r api.Request
+		json.NewDecoder(resp.Body).Decode(&r)
+		resp.Body.Close()
+		if r.State != api.StateReserved {
+			t.Fatalf("not reserved: %+v", r)
+		}
+		adv, err := http.Get(e.api.URL + r.PushURL + "/info/refs?service=git-receive-pack")
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := io.ReadAll(adv.Body)
+		adv.Body.Close()
+		if adv.StatusCode != 200 {
+			t.Fatalf("advertisement: %s %s", adv.Status, data)
+		}
+		for name, oid := range others {
+			if oid != wantTip && bytes.Contains(data, []byte(oid)) {
+				t.Errorf("advertisement for %s discloses %s (%s):\n%s", ref, name, oid, data)
+			}
+		}
+		if wantTip != "" && !bytes.Contains(data, []byte(wantTip)) {
+			t.Errorf("advertisement for %s lacks the target tip:\n%s", ref, data)
+		}
+		if bytes.Contains(data, []byte(".have")) {
+			t.Errorf("advertisement has .have lines:\n%s", data)
+		}
+		// Upload-pack and dumb HTTP are not served.
+		for _, path := range []string{"/info/refs?service=git-upload-pack", "/info/refs", "/HEAD", "/objects/info/packs"} {
+			resp, err := http.Get(e.api.URL + r.PushURL + path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode == 200 {
+				t.Errorf("%s served with 200", path)
+			}
+		}
+		resp, err = http.Post(e.api.URL+r.PushURL+"/git-upload-pack", "application/x-git-upload-pack-request", strings.NewReader("0000"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode == 200 {
+			t.Error("git-upload-pack served")
+		}
+	}
+	check("refs/heads/main", main)
+	check("refs/heads/new-branch", "")
+}
+
+func TestPushRefusedWithoutForceWhenNotFastForward(t *testing.T) {
+	e := newEnv(t)
+	run(t, e.work, "git", "checkout", "-q", "-b", "side", "origin/main~1")
+	commit(t, e.work, testName, testEmail, "b.txt", "b\n", "diverge")
+	code, out, errs := e.gate(append([]string{"push", testRepo, "HEAD:main"}, e.fields...)...)
+	if code != cliRefused || !strings.Contains(errs, "not an ancestor") {
+		t.Fatalf("exit %d: %s %s", code, out, errs)
+	}
+	rows, _ := e.srv.listRequests(t.Context(), `1`)
+	if len(rows) != 1 || rows[0].State != api.StateCancelled {
+		t.Fatalf("reservation not cancelled: %+v", rows[0].State)
+	}
+}
+
+const cliRefused = 65
+
+func TestPushIdentityRefused(t *testing.T) {
+	e := newEnv(t)
+	commit(t, e.work, "Agent Account", "agent@example.com", "c.txt", "c\n", "wrong identity")
+	code, _, errs := e.gate(append([]string{"push", testRepo, "HEAD:main"}, e.fields...)...)
+	if code != cliRefused {
+		t.Fatalf("exit %d: %s", code, errs)
+	}
+	for _, want := range []string{"must be authored and committed by Gate Owner <owner@example.com>", "author is Agent Account <agent@example.com>",
+		"--reset-author", `git -c user.name="Gate Owner" -c user.email="owner@example.com"`} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("output lacks %q:\n%s", want, errs)
+		}
+	}
+	// Existing history by others is fine on a new branch.
+	run(t, e.work, "git", "reset", "-q", "--hard", "origin/main")
+	sha := commit(t, e.work, testName, testEmail, "d.txt", "d\n", "right identity")
+	id := e.submit("push", testRepo, "HEAD:topic")
+	if c := e.request(id).Pinned.Commits; len(c) != 1 || c[0] != sha {
+		t.Fatalf("incoming commits %v", c)
+	}
+}
+
+func TestReservationReplacementRefused(t *testing.T) {
+	e := newEnv(t, trustLocal)
+	first := commit(t, e.work, testName, testEmail, "e.txt", "e\n", "first")
+	a := e.proxy("100.64.0.1")
+	b := e.proxy("100.64.0.2")
+	code, out, errs := e.gateURL(a.URL, append([]string{"push", testRepo, "HEAD:main"}, e.fields...)...)
+	if code != 0 {
+		t.Fatalf("push: %d %s %s", code, out, errs)
+	}
+	var id int64
+	fmt.Sscanf(out, "request #%d", &id)
+	pushURL := fmt.Sprintf("%s/r/%d/%s.git", a.URL, id, testRepo)
+	second := commit(t, e.work, testName, testEmail, "e.txt", "e2\n", "second")
+	gitPush := func(url, spec string) (string, error) {
+		cmd := exec.Command("git", "push", url, spec)
+		cmd.Dir = e.work
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	// After finalizing, the reservation accepts nothing.
+	if out, err := gitPush(pushURL, fmt.Sprintf("+%s:refs/gh-gate/%d", second, id)); err == nil {
+		t.Fatalf("replacement accepted: %s", out)
+	}
+	if got := e.request(id).Pinned.New; got != first {
+		t.Fatalf("pinned %s, want %s", got, first)
+	}
+
+	// A fresh reservation: other callers cannot use it, and only one
+	// creation of the reserved ref is accepted.
+	var body bytes.Buffer
+	json.NewEncoder(&body).Encode(api.CreateRequest{Kind: api.KindPush, Repo: testRepo,
+		Fields: api.Fields{Thread: "t", Project: "p", Why: "w", Model: "m"}, Payload: api.Payload{Ref: "refs/heads/x"}})
+	resp, err := http.Post(a.URL+"/api/requests", "application/json", &body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r api.Request
+	json.NewDecoder(resp.Body).Decode(&r)
+	resp.Body.Close()
+	if out, err := gitPush(b.URL+r.PushURL, fmt.Sprintf("%s:refs/gh-gate/%d", second, r.ID)); err == nil || !strings.Contains(out, "404") {
+		t.Fatalf("other caller accepted: %v %s", err, out)
+	}
+	if resp, _ := http.Get(b.URL + r.PushURL + "/info/refs?service=git-receive-pack"); resp.StatusCode != 404 {
+		t.Fatalf("other caller got discovery: %s", resp.Status)
+	}
+	if out, err := gitPush(a.URL+r.PushURL, fmt.Sprintf("%s:refs/heads/x", second)); err == nil || !strings.Contains(out, "only accepts") {
+		t.Fatalf("other ref accepted: %v %s", err, out)
+	}
+	if out, err := gitPush(a.URL+r.PushURL, fmt.Sprintf("%s:refs/gh-gate/%d", second, r.ID)); err != nil {
+		t.Fatalf("upload refused: %v %s", err, out)
+	}
+	if out, err := gitPush(a.URL+r.PushURL, fmt.Sprintf("+%s:refs/gh-gate/%d", first, r.ID)); err == nil {
+		t.Fatalf("second upload accepted: %s", out)
+	}
+	if got := e.request(r.ID); got.State != api.StatePending || got.Pinned.New != second {
+		t.Fatalf("reservation %s %s", got.State, got.Pinned.New)
+	}
+}
+
+func TestForceWithLease(t *testing.T) {
+	e := newEnv(t)
+	commit(t, e.work, testName, testEmail, "f.txt", "f\n", "mine")
+	id := e.submit("push", testRepo, "HEAD:main")
+	// The target moves after the request was made.
+	other := t.TempDir()
+	run(t, other, "git", "clone", "-q", filepath.Join(e.root, "owner", "repo.git"), ".")
+	moved := commit(t, other, "Someone Else", "else@example.com", "g.txt", "g\n", "concurrent")
+	run(t, other, "git", "push", "-q", "origin", "HEAD:main")
+	e.approve(id)
+	code, out := e.wait(id)
+	if code != api.ExitFailed || !strings.Contains(out, "stale info") {
+		t.Fatalf("wait: %d %s", code, out)
+	}
+	if e.remoteTip("refs/heads/main") != moved {
+		t.Fatal("lease did not protect the moved target")
+	}
+
+	// A forced update displaces commits and leases against the shown tip.
+	run(t, e.work, "git", "fetch", "-q", "origin")
+	run(t, e.work, "git", "reset", "-q", "--hard", "origin/main~2")
+	forced := commit(t, e.work, testName, testEmail, "h.txt", "h\n", "rewrite")
+	id = e.submit("push", testRepo, "HEAD:main", "--force")
+	r := e.request(id)
+	if !r.Pinned.Force || len(r.Pinned.Displaced) != 2 || r.Pinned.Old != moved {
+		t.Fatalf("pinned %+v", r.Pinned)
+	}
+	if page := e.page(id); !strings.Contains(page, "Force update") || !strings.Contains(page, "Displaced commits (2)") {
+		t.Fatal("force banner or displaced commits missing")
+	}
+	e.approve(id)
+	if code, out := e.wait(id); code != 0 {
+		t.Fatalf("wait: %d %s", code, out)
+	}
+	if e.remoteTip("refs/heads/main") != forced {
+		t.Fatal("forced push did not land")
+	}
+
+	// A rollback of the target after the request also fails the lease.
+	newer := commit(t, e.work, testName, testEmail, "i.txt", "i\n", "newer")
+	id = e.submit("push", testRepo, "HEAD:main")
+	run(t, other, "git", "fetch", "-q", "origin")
+	run(t, other, "git", "push", "-q", "--force", "origin", forced+"~1:refs/heads/main")
+	e.approve(id)
+	if code, _ := e.wait(id); code != api.ExitFailed {
+		t.Fatalf("rollback: exit %d", code)
+	}
+	if e.remoteTip("refs/heads/main") == newer {
+		t.Fatal("push landed after rollback")
+	}
+}
+
+func TestPushNoop(t *testing.T) {
+	e := newEnv(t)
+	sha := commit(t, e.work, testName, testEmail, "j.txt", "j\n", "j")
+	id := e.submit("push", testRepo, "HEAD:main")
+	run(t, e.work, "git", "push", "-q", "origin", "HEAD:main")
+	e.approve(id)
+	code, out := e.wait(id)
+	if code != 0 || !strings.Contains(out, "noop") {
+		t.Fatalf("wait: %d %s", code, out)
+	}
+	mustState(t, e, id, api.StateNoop)
+	if e.remoteTip("refs/heads/main") != sha {
+		t.Fatal("tip changed")
+	}
+}
+
+func TestPushDeleteTagAndWorkflows(t *testing.T) {
+	e := newEnv(t)
+	// Deletion: no upload, the old tip is pinned.
+	id := e.submit("push", testRepo, ":other")
+	r := e.request(id)
+	if !r.Pinned.Delete || r.Pinned.Old == "" || r.State != api.StatePending {
+		t.Fatalf("delete request %+v", r)
+	}
+	if !strings.Contains(e.page(id), "Deletes refs/heads/other") {
+		t.Fatal("deletion banner missing")
+	}
+	e.approve(id)
+	if code, out := e.wait(id); code != 0 {
+		t.Fatalf("delete: %d %s", code, out)
+	}
+	if e.remoteTip("refs/heads/other") != "" {
+		t.Fatal("branch not deleted")
+	}
+
+	// Annotated tag: the tag object is preserved.
+	commit(t, e.work, testName, testEmail, ".github/workflows/ci.yml", "on: push\n", "add workflow")
+	run(t, e.work, "git", "tag", "-a", "-m", "signed-ish", "v1.0")
+	tagObj := run(t, e.work, "git", "rev-parse", "v1.0")
+	id = e.submit("push", testRepo, "v1.0:v1.0")
+	r = e.request(id)
+	if r.Payload.Ref != "refs/tags/v1.0" || r.Pinned.New != tagObj || !r.Pinned.Tag || !r.Pinned.Workflows {
+		t.Fatalf("tag request %+v %+v", r.Payload, r.Pinned)
+	}
+	page := e.page(id)
+	if !strings.Contains(page, "Changes under .github/workflows/") || !strings.Contains(page, "<div class=\"banner\">Tag</div>") {
+		t.Fatal("tag/workflow banners missing")
+	}
+	e.approve(id)
+	if code, out := e.wait(id); code != 0 {
+		t.Fatalf("tag: %d %s", code, out)
+	}
+	if e.remoteTip("refs/tags/v1.0") != tagObj {
+		t.Fatal("tag object not preserved")
+	}
+
+	// A tag object by another identity is refused.
+	run(t, e.work, "git", "-c", "user.name=Other", "-c", "user.email=o@example.com", "tag", "-a", "-m", "x", "v2.0")
+	code, _, errs := e.gate(append([]string{"push", testRepo, "v2.0:v2.0"}, e.fields...)...)
+	if code != cliRefused || !strings.Contains(errs, "tagger is Other <o@example.com>") {
+		t.Fatalf("foreign tagger: %d %s", code, errs)
+	}
+}
