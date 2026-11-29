@@ -20,6 +20,7 @@ func TestPushState(t *testing.T) {
 		{"To x\n!\tabc:refs/heads/main\t[rejected] (fetch first)\nDone\n", api.StateFailed},
 		{"To x\n!\tabc:refs/heads/main\t[remote rejected] (protected branch hook declined)\nDone\n", api.StateFailed},
 		{"To x\n!\tabc:refs/heads/main\t[remote failure] (remote failed to report status)\nDone\n", api.StateUnknown},
+		{"To x\n!\tabc:refs/heads/main\t[something new]\nDone\n", api.StateUnknown},
 		{"To x\n", api.StateUnknown},
 	}
 	for _, c := range cases {

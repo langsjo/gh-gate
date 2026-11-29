@@ -330,10 +330,10 @@ func pushState(pr pushResult) string {
 	case ' ', '+', '*', '-':
 		return api.StateDone
 	case '!':
-		if strings.HasPrefix(pr.Summary, "[remote failure]") {
-			return api.StateUnknown
+		if strings.HasPrefix(pr.Summary, "[rejected]") || strings.HasPrefix(pr.Summary, "[remote rejected]") {
+			return api.StateFailed
 		}
-		return api.StateFailed
+		return api.StateUnknown
 	}
 	return api.StateUnknown
 }
