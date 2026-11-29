@@ -24,7 +24,7 @@
 {{range .Requests}}
 <tr>
 <td class="col-id"><a href="/requests/{{.ID}}" class="row-link req-id-link">#{{.ID}}</a></td>
-<td><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">
+<td class="col-kind"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">
 <div class="kind-cell">
 <span class="pill pill-mono">{{.Kind}}</span>
 {{if .Pinned.Force}}<span class="pill pill-danger"><strong>force</strong></span>{{end}}
@@ -35,11 +35,11 @@
 </div>
 {{with (target .)}}<span class="target-sub">{{.}}</span>{{end}}
 </a></td>
-<td class="mono"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{.Repo}}</a></td>
-<td><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{.RequesterLabel}}<span class="target-sub">{{.RequesterID}}</span></a></td>
-<td><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{.Fields.Project}}</a></td>
-<td><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{.Fields.Thread}}</a></td>
-<td class="col-time"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{time .CreatedAt}}</a></td>
+<td class="mono" data-label="Repository"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{.Repo}}</a></td>
+<td data-label="Requester"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{.RequesterLabel}}<span class="target-sub">{{.RequesterID}}</span></a></td>
+<td class="cell-untrusted" data-label="Project"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{.Fields.Project}}</a></td>
+<td class="cell-untrusted" data-label="Thread"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{.Fields.Thread}}</a></td>
+<td class="col-time" data-label="Created"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{time .CreatedAt}}</a></td>
 <td class="col-actions"><a href="/requests/{{.ID}}" class="btn btn-sm">Review</a></td>
 </tr>
 {{end}}

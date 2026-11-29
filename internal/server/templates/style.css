@@ -192,6 +192,7 @@ a:hover {
 
 .brand {
   display: inline-flex;
+  white-space: nowrap;
   align-items: center;
   gap: 8px;
   color: var(--ink);
@@ -222,6 +223,7 @@ a:hover {
 
 .nav-link {
   display: inline-flex;
+  white-space: nowrap;
   align-items: center;
   gap: 6px;
   padding: 0 12px;
@@ -1667,5 +1669,95 @@ img.att, video.att {
   .nav-link {
     padding: 0 8px;
     font-size: 13px;
+  }
+}
+
+/* Phones: the top bar takes two rows, and linked tables become one card per
+   request with a label in front of each value. A card is not a table row, so
+   its links can cover the whole card. */
+@media (max-width: 640px) {
+  .topbar-inner {
+    flex-wrap: wrap;
+    height: auto;
+    gap: 0 12px;
+  }
+
+  .brand,
+  .topbar-end {
+    height: 44px;
+  }
+
+  .nav-links {
+    order: 3;
+    width: calc(100% + 16px);
+    height: 40px;
+    margin: 0 -8px;
+    overflow-x: auto;
+  }
+
+  .decision-section {
+    scroll-margin-top: 100px;
+  }
+
+  .linked-rows,
+  .linked-rows tbody {
+    display: block;
+  }
+
+  .linked-rows thead {
+    display: none;
+  }
+
+  .linked-rows tbody tr {
+    display: block;
+    position: relative;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .linked-rows tbody tr:last-child {
+    border-bottom: none;
+  }
+
+  .linked-rows tbody td {
+    position: static;
+    display: grid;
+    grid-template-columns: 92px minmax(0, 1fr);
+    gap: 10px;
+    padding: 2px 0;
+    border: none;
+    white-space: normal;
+    width: auto;
+  }
+
+  .linked-rows tbody td::before {
+    content: attr(data-label);
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--ink-muted);
+  }
+
+  .linked-rows tbody td.cell-untrusted::before {
+    color: var(--untrusted-ink);
+  }
+
+  .linked-rows tbody td.col-id,
+  .linked-rows tbody td.col-kind {
+    display: inline-block;
+    vertical-align: top;
+    padding-bottom: 8px;
+  }
+
+  .linked-rows tbody td.col-id {
+    margin-right: 10px;
+  }
+
+  .linked-rows tbody td.col-id::before,
+  .linked-rows tbody td.col-kind::before {
+    content: none;
+  }
+
+  .linked-rows tbody td.col-actions {
+    display: none;
   }
 }
