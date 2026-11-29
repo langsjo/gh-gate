@@ -1,5 +1,9 @@
 # gh-gate
 
+> [!WARNING]
+> this is vibe coded slop
+
+
 gh-gate lets AI agents ask for GitHub actions to be performed with one person's
 account (the owner), without giving them the owner's credentials. Agents run
 under a separate account and submit requests to the gate; the owner approves or
