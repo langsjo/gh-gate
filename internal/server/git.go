@@ -297,14 +297,15 @@ func emptyTree(recv gitFn) string {
 // receive repository.
 func (s *Server) analyzePush(ctx context.Context, id, repoID int64, ref, old, newOID, defaultTip string) (Pinned, error) {
 	dir := s.receiveDir(id)
-	recv := func(stdin io.Reader, args ...string) ([]byte, error) { return s.git(ctx, dir, nil, stdin, args...) }
+	cacheDir := s.cacheDir(repoID)
+	alt := []string{"GIT_ALTERNATE_OBJECT_DIRECTORIES=" + filepath.Join(cacheDir, "objects")}
+	recv := func(stdin io.Reader, args ...string) ([]byte, error) { return s.git(ctx, dir, alt, stdin, args...) }
 	p := Pinned{Old: old, New: newOID, Tag: strings.HasPrefix(ref, "refs/tags/")}
 	peeled, err := recv(nil, "rev-parse", "--verify", newOID+"^{commit}")
 	if err != nil {
 		return p, err
 	}
 	p.Peeled = strings.TrimSpace(string(peeled))
-	cacheDir := s.cacheDir(repoID)
 	cache := func(stdin io.Reader, args ...string) ([]byte, error) {
 		return s.git(ctx, cacheDir, nil, stdin, args...)
 	}

@@ -25,6 +25,25 @@ func installHooks(dir string) error {
 	return os.Rename(tmp, link)
 }
 
+// withAlternate adds an object directory to GIT_ALTERNATE_OBJECT_DIRECTORIES
+// in env. It affects only the processes run with env; nothing is written to
+// the repository, so receive-pack never advertises or serves the alternate.
+func withAlternate(env []string, dir string) []string {
+	const key = "GIT_ALTERNATE_OBJECT_DIRECTORIES="
+	out := make([]string, 0, len(env)+1)
+	value := dir
+	for _, e := range env {
+		if cur, ok := strings.CutPrefix(e, key); ok {
+			if cur != "" {
+				value = cur + string(os.PathListSeparator) + dir
+			}
+			continue
+		}
+		out = append(out, e)
+	}
+	return append(out, key+value)
+}
+
 // IsHook reports whether the process was started as a git hook.
 func IsHook(argv0 string) bool { return filepath.Base(argv0) == "pre-receive" }
 
@@ -50,6 +69,9 @@ func RunPreReceive(stdin io.Reader, stderr io.Writer) int {
 	if id == "" || ref == "" || cacheDir == "" {
 		return refuse("receive repository is not configured")
 	}
+	// The reservation's objects are a snapshot of the cache; the cache may
+	// have been fetched since, and its tips must resolve below.
+	recvEnv = withAlternate(recvEnv, filepath.Join(cacheDir, "objects"))
 	cache := func(in io.Reader, args ...string) ([]byte, error) {
 		return runGit(ctx, "git", gitEnv(nil), in, append([]string{"--git-dir", cacheDir}, args...)...)
 	}

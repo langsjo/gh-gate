@@ -540,3 +540,46 @@ func TestWorkflowDetection(t *testing.T) {
 		t.Error("workflow renamed out of the directory not flagged")
 	}
 }
+
+func TestIncomingUsesLiveCache(t *testing.T) {
+	e := newEnv(t)
+	var body bytes.Buffer
+	json.NewEncoder(&body).Encode(api.CreateRequest{Kind: api.KindPush, Repo: testRepo,
+		Fields: api.Fields{Thread: "t", Project: "p", Why: "w", Model: "m"}, Payload: api.Payload{Ref: "refs/heads/topic"}})
+	resp, err := http.Post(e.api.URL+"/api/requests", "application/json", &body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r api.Request
+	json.NewDecoder(resp.Body).Decode(&r)
+	resp.Body.Close()
+
+	// Upstream advances after the reservation was seeded; the agent only
+	// has the first of the two new commits.
+	other := t.TempDir()
+	run(t, other, "git", "clone", "-q", filepath.Join(e.root, "owner", "repo.git"), ".")
+	x := commit(t, other, "Someone Else", "else@example.com", "x.txt", "x\n", "upstream x")
+	run(t, other, "git", "push", "-q", "origin", "HEAD:main")
+	run(t, e.work, "git", "fetch", "-q", "origin")
+	commit(t, other, "Someone Else", "else@example.com", "t.txt", "t\n", "upstream t")
+	run(t, other, "git", "push", "-q", "origin", "HEAD:main")
+	repoID := e.fake.RepoID(testRepo)
+	l := lockFor(&e.srv.repoLocks, repoID)
+	l.Lock()
+	err = e.srv.refreshCache(t.Context(), repoID, testRepo)
+	l.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	run(t, e.work, "git", "checkout", "-q", x)
+	a := commit(t, e.work, testName, testEmail, "a.txt", "a\n", "mine on x")
+	cmd := exec.Command("git", "push", e.api.URL+r.PushURL, fmt.Sprintf("%s:refs/gh-gate/%d", a, r.ID))
+	cmd.Dir = e.work
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("push refused: %v\n%s", err, out)
+	}
+	if c := e.request(r.ID).Pinned.Commits; len(c) != 1 || c[0] != a {
+		t.Fatalf("incoming %v, want only %s", c, a)
+	}
+}
