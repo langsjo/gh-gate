@@ -305,15 +305,35 @@ func (s *Server) runPush(ctx context.Context, r *request) (string, Result) {
 		}
 		return api.StateUnknown, Result{Error: fmt.Sprintf("push outcome unknown: %v: %s", err, pr.Output)}
 	}
-	switch pr.Flag {
-	case '=':
+	switch pushState(pr) {
+	case api.StateNoop:
 		return api.StateNoop, Result{SHA: r.Pinned.New, Note: "destination already at this commit; nothing was pushed"}
-	case ' ', '+', '*', '-':
+	case api.StateDone:
 		if r.Pinned.Delete {
 			return api.StateDone, Result{Note: "deleted " + r.Payload.Ref}
 		}
 		return api.StateDone, Result{SHA: r.Pinned.New}
-	default:
+	case api.StateFailed:
 		return failed("push rejected: %s %s", pr.Summary, pr.Output)
+	default:
+		return api.StateUnknown, Result{Error: fmt.Sprintf("push outcome unknown: %s %s; check GitHub before resubmitting", pr.Summary, pr.Output)}
 	}
+}
+
+// pushState classifies the porcelain status of the pushed ref. "[remote
+// failure]" means the remote sent no status report and may have applied the
+// update, so it is not a refusal.
+func pushState(pr pushResult) string {
+	switch pr.Flag {
+	case '=':
+		return api.StateNoop
+	case ' ', '+', '*', '-':
+		return api.StateDone
+	case '!':
+		if strings.HasPrefix(pr.Summary, "[remote failure]") {
+			return api.StateUnknown
+		}
+		return api.StateFailed
+	}
+	return api.StateUnknown
 }
