@@ -342,6 +342,7 @@ func (s *Server) maintain(ctx context.Context) {
 	rows.Close()
 	for _, id := range ids {
 		os.RemoveAll(s.receiveDir(id))
+		os.RemoveAll(s.receiveDir(id) + ".tmp")
 		os.RemoveAll(s.attachmentDir(id))
 		s.db.ExecContext(ctx, `UPDATE requests SET cleaned = 1 WHERE id = ?`, id)
 	}

@@ -762,6 +762,10 @@ func (s *Server) handleGit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "reservation is not open for upload", 403)
 		return
 	}
+	if _, err := os.Stat(s.receiveDir(id)); err != nil {
+		http.Error(w, "reservation is still being prepared", http.StatusServiceUnavailable)
+		return
+	}
 	isPost := r.Method == "POST"
 	if !isPost && r.URL.Query().Get("service") != "git-receive-pack" {
 		http.Error(w, "only git-receive-pack is served", 403)

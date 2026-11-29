@@ -462,3 +462,55 @@ func (c countingReader) Read(p []byte) (int, error) {
 }
 
 func (c countingReader) Close() error { return c.r.Close() }
+
+func TestReceiveRepoAppearsConfigured(t *testing.T) {
+	e := newEnv(t)
+	if err := e.srv.refreshCache(t.Context(), e.fake.RepoID(testRepo), testRepo); err != nil {
+		t.Fatal(err)
+	}
+	const id = 9999
+	dir := e.srv.receiveDir(id)
+	stop := make(chan struct{})
+	bad := make(chan string, 1)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				close(bad)
+				return
+			default:
+			}
+			if _, err := os.Stat(dir); err == nil {
+				cfg, _ := os.ReadFile(filepath.Join(dir, "config"))
+				if !strings.Contains(string(cfg), "hooksPath") || !strings.Contains(string(cfg), "email") {
+					bad <- string(cfg)
+					return
+				}
+			}
+		}
+	}()
+	err := e.srv.seedReceive(t.Context(), receiveSettings{ID: id, Ref: "refs/heads/x", Cache: e.srv.cacheDir(e.fake.RepoID(testRepo))})
+	close(stop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg, ok := <-bad; ok {
+		t.Fatalf("served path visible before it was configured:\n%s", cfg)
+	}
+
+	// A reservation whose receive repository is not in place is not served.
+	var body bytes.Buffer
+	json.NewEncoder(&body).Encode(api.CreateRequest{Kind: api.KindPush, Repo: testRepo,
+		Fields: api.Fields{Thread: "t", Project: "p", Why: "w", Model: "m"}, Payload: api.Payload{Ref: "refs/heads/y"}})
+	resp, err := http.Post(e.api.URL+"/api/requests", "application/json", &body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r api.Request
+	json.NewDecoder(resp.Body).Decode(&r)
+	resp.Body.Close()
+	os.RemoveAll(e.srv.receiveDir(r.ID))
+	if resp, _ := http.Get(e.api.URL + r.PushURL + "/info/refs?service=git-receive-pack"); resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("missing receive repository: %s", resp.Status)
+	}
+}

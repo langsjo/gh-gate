@@ -136,9 +136,14 @@ const seedRef = "refs/gh-gate-base/seed"
 // the cache's objects and at most two refs: the destination's current tip and
 // a base commit the agent named, so the advertisement discloses nothing else
 // and uploads stay incremental. The caller holds the repository lock.
+//
+// The repository is built in a temporary sibling and renamed into place, so
+// the served path never exists without its hook configuration.
 func (s *Server) seedReceive(ctx context.Context, rs receiveSettings) error {
-	dir := s.receiveDir(rs.ID)
+	final := s.receiveDir(rs.ID)
+	dir := final + ".tmp"
 	os.RemoveAll(dir)
+	defer os.RemoveAll(dir)
 	if _, err := s.git(ctx, "", nil, nil, "init", "--bare", "-q", dir); err != nil {
 		return err
 	}
@@ -178,7 +183,8 @@ func (s *Server) seedReceive(ctx context.Context, rs receiveSettings) error {
 			return err
 		}
 	}
-	return nil
+	os.RemoveAll(final)
+	return os.Rename(dir, final)
 }
 
 // gitFn runs git in a fixed repository.
