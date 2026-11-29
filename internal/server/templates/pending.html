@@ -1,21 +1,54 @@
 {{define "content"}}
+<div class="page-head">
+<div>
 <h1>Pending requests</h1>
+<p class="page-subtitle">Requests waiting for owner review. Nothing is written to GitHub until approved.</p>
+</div>
+</div>
 {{if .Requests}}
+<div class="table-wrap">
 <table>
-<tr><th>#</th><th>Kind</th><th>Repository</th><th>Requester</th><th>Project (agent-written)</th><th>Thread (agent-written)</th><th>Created</th></tr>
+<thead>
+<tr>
+<th class="col-id">#</th>
+<th>Kind</th>
+<th>Repository</th>
+<th>Requester</th>
+<th>Project <span class="th-note">(agent-written)</span></th>
+<th>Thread <span class="th-note">(agent-written)</span></th>
+<th>Created</th>
+<th class="col-actions"></th>
+</tr>
+</thead>
+<tbody>
 {{range .Requests}}
 <tr>
-<td><a href="/requests/{{.ID}}">#{{.ID}}</a></td>
-<td>{{.Kind}}{{if .Pinned.Force}} <strong>force</strong>{{end}}{{if .Pinned.Delete}} <strong>delete</strong>{{end}}</td>
-<td>{{.Repo}}</td>
+<td class="col-id"><a href="/requests/{{.ID}}" class="req-id-link">#{{.ID}}</a></td>
+<td>
+<div class="kind-cell">
+<span class="pill pill-mono">{{.Kind}}</span>
+{{if .Pinned.Force}}<span class="pill pill-danger"><strong>force</strong></span>{{end}}
+{{if .Pinned.Delete}}<span class="pill pill-danger"><strong>delete</strong></span>{{end}}
+{{if .Pinned.Workflows}}<span class="pill pill-danger">workflows</span>{{end}}
+{{if .Pinned.Tag}}<span class="pill pill-warn">tag</span>{{end}}
+{{if .Revises}}<span class="pill pill-accent">rev #{{.Revises}}</span>{{end}}
+</div>
+{{with (target .)}}<span class="target-sub">{{.}}</span>{{end}}
+</td>
+<td class="mono">{{.Repo}}</td>
 <td>{{.RequesterLabel}}</td>
 <td>{{.Fields.Project}}</td>
 <td>{{.Fields.Thread}}</td>
-<td>{{time .CreatedAt}}</td>
+<td class="col-time">{{time .CreatedAt}}</td>
+<td class="col-actions"><a href="/requests/{{.ID}}" class="btn btn-sm">Review</a></td>
 </tr>
 {{end}}
+</tbody>
 </table>
+</div>
 {{else}}
+<div class="empty-state">
 <p>Nothing is waiting for a decision.</p>
+</div>
 {{end}}
 {{end}}

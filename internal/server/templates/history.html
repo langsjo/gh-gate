@@ -1,24 +1,65 @@
 {{define "content"}}
+<div class="page-head">
+<div>
 <h1>History</h1>
-<form method="get" action="/history">
-<label>Repository <input name="repo" value="{{.Repo}}"></label>
-<label>State <select name="state"><option value="">any</option>{{$cur := .State}}{{range .States}}<option{{if eq . $cur}} selected{{end}}>{{.}}</option>{{end}}</select></label>
-<button>Search</button>
+<p class="page-subtitle">Full audit log of requests submitted through the gate.</p>
+</div>
+</div>
+
+<form method="get" action="/history" class="filter-bar">
+<div class="field">
+<label for="filter-repo">Repository</label>
+<input id="filter-repo" name="repo" value="{{.Repo}}" placeholder="Filter by owner/repo" class="mono">
+</div>
+<div class="field field-compact">
+<label for="filter-state">State</label>
+<select id="filter-state" name="state">
+<option value="">any</option>
+{{$cur := .State}}{{range .States}}<option{{if eq . $cur}} selected{{end}}>{{.}}</option>{{end}}
+</select>
+</div>
+<div class="filter-actions">
+<button class="btn-primary">Search</button>
+{{if or .Repo .State}}<a href="/history" class="btn">Reset</a>{{end}}
+</div>
 </form>
+
+{{if .Requests}}
+<div class="table-wrap">
 <table>
-<tr><th>#</th><th>Kind</th><th>Repository</th><th>State</th><th>Decided by</th><th>Requester</th><th>Created</th><th>Finished</th></tr>
+<thead>
+<tr>
+<th class="col-id">#</th>
+<th>Kind</th>
+<th>Repository</th>
+<th>State</th>
+<th>Decided by</th>
+<th>Requester</th>
+<th>Created</th>
+<th>Finished</th>
+</tr>
+</thead>
+<tbody>
 {{range .Requests}}
 <tr>
-<td><a href="/requests/{{.ID}}">#{{.ID}}</a></td>
-<td>{{.Kind}}</td>
-<td>{{.Repo}}</td>
-<td class="state">{{.State}}</td>
-<td>{{.DecidedBy}}{{if .GrantID}} #{{.GrantID}}{{end}}</td>
+<td class="col-id"><a href="/requests/{{.ID}}" class="req-id-link">#{{.ID}}</a></td>
+<td>
+<span class="pill pill-mono">{{.Kind}}</span>
+{{with (target .)}}<span class="target-sub">{{.}}</span>{{end}}
+</td>
+<td class="mono">{{.Repo}}</td>
+<td><span class="state state-{{.State}}">{{.State}}</span></td>
+<td>{{if .DecidedBy}}{{.DecidedBy}}{{if .GrantID}} <span class="mono">#{{.GrantID}}</span>{{end}}{{else}}<span class="muted">&mdash;</span>{{end}}</td>
 <td>{{.RequesterLabel}}</td>
-<td>{{time .CreatedAt}}</td>
-<td>{{time .FinishedAt}}</td>
+<td class="col-time">{{time .CreatedAt}}</td>
+<td class="col-time">{{if not .FinishedAt.IsZero}}{{time .FinishedAt}}{{else}}<span class="muted">&mdash;</span>{{end}}</td>
 </tr>
 {{end}}
+</tbody>
 </table>
-{{with .Older}}<p><a href="{{.}}">Older</a></p>{{end}}
+</div>
+{{else}}
+<div class="empty-state"><p>No matching requests.</p></div>
+{{end}}
+{{with .Older}}<div class="pagination"><a href="{{.}}">Older</a></div>{{end}}
 {{end}}

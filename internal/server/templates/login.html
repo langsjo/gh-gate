@@ -1,9 +1,27 @@
 {{define "content"}}
+<div class="login-shell">
+<div class="login-card">
+<div class="login-header">
+<svg class="brand-mark" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<rect x="3" y="9" width="14" height="9" rx="2"/>
+<path d="M6.5 9V6.5a3.5 3.5 0 0 1 7 0V9"/>
+<circle cx="10" cy="13.5" r="1" fill="currentColor" stroke="none"/>
+</svg>
 <h1>gh-gate</h1>
+</div>
+<p class="login-sub">Sign in to review and approve pending GitHub actions.</p>
 {{with .Error}}<div class="warn">{{.}}</div>{{end}}
-<form method="post" action="/login">
-<p><label>Username <input name="username" autocomplete="username" required></label></p>
-<p><label>Password <input name="password" type="password" autocomplete="current-password" required></label></p>
-<p><button>Log in</button></p>
+<form method="post" action="/login" class="login-form">
+<div class="field">
+<label for="login-username">Username</label>
+<input id="login-username" name="username" autocomplete="username" autofocus required>
+</div>
+<div class="field">
+<label for="login-password">Password</label>
+<input id="login-password" name="password" type="password" autocomplete="current-password" required>
+</div>
+<button class="btn-primary">Log in</button>
 </form>
+</div>
+</div>
 {{end}}

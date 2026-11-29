@@ -27,8 +27,11 @@ import (
 	"github.com/langsjo/gh-gate/internal/api"
 )
 
-//go:embed templates/*.html
+//go:embed templates/*.html templates/style.css
 var templateFS embed.FS
+
+//go:embed templates/style.css
+var uiCSS string
 
 const sessionCookie = "gh_gate_session"
 const sessionLifetime = 30 * 24 * time.Hour
@@ -66,6 +69,9 @@ func (s *Server) templates() map[string]*template.Template {
 		"deref_bool": func(p *bool) bool { return p != nil && *p },
 		"terms":      describeTerms,
 		"dur":        func(sec int64) string { return (time.Duration(sec) * time.Second).String() },
+		"bytes":      formatBytes,
+		"target":     requestTarget,
+		"is_url":     func(v string) bool { return strings.HasPrefix(v, "https://") || strings.HasPrefix(v, "http://") },
 	}
 	pages := map[string]*template.Template{}
 	for _, name := range []string{"login", "pending", "request", "grants", "history"} {
@@ -136,6 +142,13 @@ func (s *Server) UIHandler() http.Handler {
 			data = map[string]any{}
 		}
 		data["Session"] = sess
+		data["CSS"] = template.CSS(uiCSS)
+		if sess != nil {
+			var pendingCount int
+			if err := s.db.QueryRowContext(r.Context(), `SELECT count(*) FROM requests WHERE state = ?`, api.StatePending).Scan(&pendingCount); err == nil {
+				data["PendingCount"] = pendingCount
+			}
+		}
 		if exp := s.tokenExpiry.Load(); exp != 0 {
 			left := time.Unix(exp, 0).Sub(s.now())
 			if left < 14*24*time.Hour {
@@ -234,13 +247,20 @@ func (s *Server) UIHandler() http.Handler {
 		if err != nil {
 			return err
 		}
-		return render(w, r, "pending", sess, map[string]any{"Requests": rows})
+		return render(w, r, "pending", sess, map[string]any{"Requests": rows, "Nav": "pending", "Title": "Pending"})
 	}))
 
 	mux.HandleFunc("GET /requests/{id}", auth(func(w http.ResponseWriter, r *http.Request, sess *session) error {
 		data, err := s.requestPage(r.Context(), r.PathValue("id"))
 		if err != nil {
 			return err
+		}
+		req := data["R"].(*request)
+		data["Title"] = fmt.Sprintf("#%d %s · %s", req.ID, req.Kind, req.Repo)
+		if req.State == api.StatePending {
+			data["Nav"] = "pending"
+		} else {
+			data["Nav"] = "history"
 		}
 		return render(w, r, "request", sess, data)
 	}))
@@ -329,7 +349,7 @@ func (s *Server) UIHandler() http.Handler {
 			reqs = append(reqs, q)
 		}
 		rows.Close()
-		return render(w, r, "grants", sess, map[string]any{"Active": active, "Inactive": inactive, "Requesters": reqs})
+		return render(w, r, "grants", sess, map[string]any{"Active": active, "Inactive": inactive, "Requesters": reqs, "Nav": "grants", "Title": "Grants"})
 	}))
 
 	mux.HandleFunc("POST /grants", auth(func(w http.ResponseWriter, r *http.Request, sess *session) error {
@@ -421,7 +441,7 @@ func (s *Server) UIHandler() http.Handler {
 			}
 			older = "/history?" + q.Encode()
 		}
-		return render(w, r, "history", sess, map[string]any{"Requests": rows, "Repo": repo, "State": state, "Older": older,
+		return render(w, r, "history", sess, map[string]any{"Requests": rows, "Repo": repo, "State": state, "Older": older, "Nav": "history", "Title": "History",
 			"States": []string{api.StateReserved, api.StatePending, api.StateExecuting, api.StateDone, api.StateNoop, api.StateDenied,
 				api.StateFailed, api.StateUnknown, api.StateExpired, api.StateCancelled}})
 	}))
@@ -472,6 +492,50 @@ func parseDurationField(v string) (int64, error) {
 		return 0, errf(400, "invalid duration %q", v)
 	}
 	return int64(d / time.Second), nil
+}
+
+func formatBytes(n int64) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
+func requestTarget(r *request) string {
+	switch r.Kind {
+	case api.KindPush:
+		return r.Payload.Ref
+	case api.KindPRCreate:
+		if r.Payload.Base != nil && r.Payload.Head != "" {
+			return r.Payload.Head + " -> " + *r.Payload.Base
+		}
+		return r.Payload.Head
+	case api.KindPREdit, api.KindPRDraft, api.KindPRMerge:
+		return fmt.Sprintf("PR #%d", r.Payload.Number)
+	case api.KindIssueEdit:
+		return fmt.Sprintf("issue #%d", r.Payload.Number)
+	case api.KindComment:
+		if r.Pinned.IsPR {
+			return fmt.Sprintf("PR #%d", r.Payload.Number)
+		}
+		return fmt.Sprintf("issue #%d", r.Payload.Number)
+	case api.KindGrant:
+		if g := r.Payload.Grant; g != nil {
+			switch g.Kind {
+			case api.GrantPush:
+				return g.Kind + " " + g.Ref
+			case api.GrantComment, api.GrantEdit:
+				return fmt.Sprintf("%s #%d", g.Kind, g.Number)
+			default:
+				return g.Kind
+			}
+		}
+	}
+	return ""
 }
 
 func bindFields(t *api.GrantTerms, r *http.Request, f api.Fields) {

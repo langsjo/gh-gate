@@ -1,49 +1,145 @@
 {{define "content"}}
+<div class="page-head">
+<div>
 <h1>Grants</h1>
-<p>A grant approves matching requests from one requester without asking. Bindings to thread, project or model use agent-written values; they only guard against accidental matches.</p>
+<p class="page-subtitle">A grant approves matching requests from one requester without asking. Bindings to thread, project or model use agent-written values; they only guard against accidental matches.</p>
+</div>
+</div>
+
 <h2>Active</h2>
 {{if .Active}}
+<div class="table-wrap">
 <table>
-<tr><th>#</th><th>Terms</th><th>Requester</th><th>Source</th><th>Expires</th><th></th></tr>
+<thead>
+<tr>
+<th class="col-id">#</th>
+<th>Terms</th>
+<th>Requester</th>
+<th>Source</th>
+<th>Expires</th>
+<th class="col-actions"></th>
+</tr>
+</thead>
+<tbody>
 {{range .Active}}
 <tr>
-<td>#{{.ID}}</td><td>{{terms .GrantTerms}}</td><td>{{.RequesterLabel}}<br><small>{{.RequesterID}}</small></td><td>{{.Source}}</td><td>{{time .ExpiresAt}}</td>
-<td><form method="post" action="/grants/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.Session.CSRF}}"><button>Revoke</button></form></td>
+<td class="col-id mono">#{{.ID}}</td>
+<td>{{terms .GrantTerms}}</td>
+<td>{{.RequesterLabel}}<span class="target-sub">{{.RequesterID}}</span></td>
+<td>{{.Source}}</td>
+<td class="col-time">{{time .ExpiresAt}}</td>
+<td class="col-actions">
+<form method="post" action="/grants/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.Session.CSRF}}"><button class="btn-danger-outline btn-sm">Revoke</button></form>
+</td>
 </tr>
 {{end}}
+</tbody>
 </table>
-{{else}}<p>No active grants.</p>{{end}}
+</div>
+{{else}}
+<div class="empty-state"><p>No active grants.</p></div>
+{{end}}
 
 <h2>Create</h2>
-<form method="post" action="/grants" class="box">
+<form method="post" action="/grants" class="panel panel-pad">
 <input type="hidden" name="csrf" value="{{.Session.CSRF}}">
-<p><label>Requester <select name="requester" required>{{range .Requesters}}<option value="{{.ID}}">{{.Label}} ({{.ID}})</option>{{end}}</select></label></p>
-<p><label>Kind <select name="kind">
+<div class="form-grid">
+<div class="field">
+<label for="grant-requester">Requester</label>
+<select id="grant-requester" name="requester" required>
+{{range .Requesters}}<option value="{{.ID}}">{{.Label}} ({{.ID}})</option>{{end}}
+</select>
+</div>
+
+<div class="field">
+<label for="grant-kind">Kind</label>
+<select id="grant-kind" name="kind">
 <option value="push">push to one branch</option>
 <option value="comment">comments on one PR or issue</option>
 <option value="edit">title/body edits of one PR or issue</option>
 <option value="pr-create">creating PRs in a repository</option>
 <option value="issue-create">creating issues in a repository</option>
-</select></label></p>
-<p><label>Repository <input name="repo" placeholder="owner/name" required></label></p>
-<p><label>Target <input name="target" placeholder="branch for push, number for comment/edit"></label></p>
-<p>Push opt-ins:
-<label><input type="checkbox" name="allow_force"> force pushes</label>
-<label><input type="checkbox" name="allow_delete"> deletion</label>
-<label><input type="checkbox" name="allow_workflows"> .github/workflows/ changes</label></p>
-<p>Optional bindings (agent-written, untrusted):
-<label>thread <input name="thread"></label>
-<label>project <input name="project"></label>
-<label>model <input name="model"></label></p>
-<p><label>Duration <input name="duration" value="4h" size="6"></label> (e.g. 30m, 4h, 7d)</p>
-<p><button>Create grant</button></p>
+</select>
+</div>
+
+<div class="field">
+<label for="grant-repo">Repository</label>
+<input id="grant-repo" name="repo" placeholder="owner/name" class="mono" required>
+</div>
+
+<div class="field">
+<label for="grant-target">Target</label>
+<input id="grant-target" name="target" placeholder="branch for push, number for comment/edit" class="mono">
+</div>
+
+<div class="field">
+<span class="field-label">Push opt-ins</span>
+<div class="check-group">
+<label class="check-item"><input type="checkbox" name="allow_force"> force pushes</label>
+<label class="check-item"><input type="checkbox" name="allow_delete"> deletion</label>
+<label class="check-item"><input type="checkbox" name="allow_workflows"> .github/workflows/ changes</label>
+</div>
+</div>
+
+<div class="field">
+<label for="grant-duration">Duration</label>
+<div class="inline-controls">
+<input id="grant-duration" name="duration" value="4h" size="10" class="mono">
+<span class="field-hint">e.g. 30m, 4h, 7d</span>
+</div>
+</div>
+
+<div class="bindings-inset form-span-full">
+<span class="bindings-inset-label">Optional bindings (agent-written, untrusted)</span>
+<div class="form-grid-3">
+<div class="field">
+<label for="bind-thread">thread</label>
+<input id="bind-thread" name="thread" placeholder="optional">
+</div>
+<div class="field">
+<label for="bind-project">project</label>
+<input id="bind-project" name="project" placeholder="optional">
+</div>
+<div class="field">
+<label for="bind-model">model</label>
+<input id="bind-model" name="model" placeholder="optional">
+</div>
+</div>
+</div>
+
+<div class="form-span-full">
+<button class="btn-primary">Create grant</button>
+</div>
+</div>
 </form>
 
 <h2>Expired and revoked</h2>
+{{if .Inactive}}
+<div class="table-wrap">
 <table>
-<tr><th>#</th><th>Terms</th><th>Requester</th><th>Source</th><th>Expired / revoked</th></tr>
+<thead>
+<tr>
+<th class="col-id">#</th>
+<th>Terms</th>
+<th>Requester</th>
+<th>Source</th>
+<th>Expired / revoked</th>
+</tr>
+</thead>
+<tbody>
 {{range .Inactive}}
-<tr><td>#{{.ID}}</td><td>{{terms .GrantTerms}}</td><td>{{.RequesterLabel}}</td><td>{{.Source}}</td><td>{{if not .RevokedAt.IsZero}}revoked {{time .RevokedAt}}{{else}}expired {{time .ExpiresAt}}{{end}}</td></tr>
+<tr>
+<td class="col-id mono muted">#{{.ID}}</td>
+<td class="secondary">{{terms .GrantTerms}}</td>
+<td class="secondary">{{.RequesterLabel}}</td>
+<td class="secondary">{{.Source}}</td>
+<td class="col-time">{{if not .RevokedAt.IsZero}}revoked {{time .RevokedAt}}{{else}}expired {{time .ExpiresAt}}{{end}}</td>
+</tr>
 {{end}}
+</tbody>
 </table>
+</div>
+{{else}}
+<div class="empty-state"><p>No expired or revoked grants.</p></div>
+{{end}}
 {{end}}
