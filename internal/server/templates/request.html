@@ -94,8 +94,9 @@
 <h2>Comment on {{if $r.Pinned.IsPR}}pull request{{else}}issue{{end}} #{{$r.Payload.Number}}: {{$r.Pinned.CurrentTitle}}</h2>
 {{end}}
 
-{{with .Body}}<h3>Body as it will be posted (rendered)</h3><div class="markdown">{{.}}</div>
-<details><summary>Raw Markdown</summary><pre>{{deref $r.Payload.Body}}</pre></details>{{end}}
+{{if $r.Payload.Body}}<h3>Body as it will be posted</h3>
+{{if .BodyBlank}}<p class="warn">The rendered preview is empty; review the raw Markdown below.</p>{{else}}<div class="markdown">{{.Body}}</div>{{end}}
+<details{{if .BodyBlank}} open{{end}}><summary>Raw Markdown</summary><pre>{{deref $r.Payload.Body}}</pre></details>{{end}}
 
 {{with .Attachments}}
 <h3>Attachments, uploaded to GitHub only after approval</h3>

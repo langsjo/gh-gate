@@ -308,3 +308,18 @@ func TestAttachments(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestRawBodyShownWhenPreviewIsEmpty(t *testing.T) {
+	e := newEnv(t)
+	id := e.submit("issue", "create", testRepo, "--title", "hidden", "--body", "<script>alert(1)</script>\n<img src=x onerror=alert(2)>")
+	_, raw := e.uiDo("GET", fmt.Sprintf("/requests/%d", id), nil)
+	if !strings.Contains(raw, "&lt;script&gt;alert(1)&lt;/script&gt;") || !strings.Contains(raw, "onerror=alert(2)") {
+		t.Fatalf("raw body not shown:\n%s", raw)
+	}
+	if !strings.Contains(raw, "<details open>") {
+		t.Fatal("raw body not expanded when the preview is empty")
+	}
+	if strings.Contains(raw, "<script>") {
+		t.Fatal("body not escaped")
+	}
+}

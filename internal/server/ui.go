@@ -504,7 +504,8 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 	}
 	data := map[string]any{"R": r, "Now": s.now()}
 	if r.Payload.Body != nil {
-		data["Body"] = renderMarkdown(*r.Payload.Body, r.ID)
+		body := renderMarkdown(*r.Payload.Body, r.ID)
+		data["Body"], data["BodyBlank"] = body, strings.TrimSpace(string(body)) == ""
 	}
 	var atts []attachmentView
 	for _, a := range r.Attachments {
