@@ -706,16 +706,72 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 		return nil, err
 	}
 	data["KeyInactive"] = !active
-	if r.State == api.StatePending {
+	evs, err := s.events(ctx, `request_id = ? ORDER BY id`, r.ID)
+	if err == nil {
+		data["Events"] = evs
+	}
+	switch r.State {
+	case api.StatePending:
 		if t := termsFor(r); t != nil && active {
 			data["Similar"] = t
 		}
-		if r.Kind == api.KindGrant && r.Payload.Grant != nil {
-			data["Grant"] = r.Payload.Grant
+	case api.StateReserved:
+	default:
+		data["Similar"] = termsFor(r)
+		d, err := s.pastDecision(ctx, r, evs)
+		if err != nil {
+			return nil, err
 		}
-	}
-	if evs, err := s.events(ctx, `request_id = ? ORDER BY id`, r.ID); err == nil {
-		data["Events"] = evs
+		data["Decision"] = d
 	}
 	return data, nil
+}
+
+// decisionView describes the decision on a request that is no longer
+// pending, for the read-only decision section.
+type decisionView struct {
+	// Choice is "approve", "similar" (approved with a grant for similar
+	// requests), "deny", "auto" (approved by an existing grant), or empty when
+	// no decision was made.
+	Choice  string
+	At      time.Time
+	GrantID int64
+	// Grant holds the terms of the grant the approval created, and Duration
+	// its lifetime in seconds.
+	Grant    *api.GrantTerms
+	Duration int64
+}
+
+func (s *Server) pastDecision(ctx context.Context, r *request, evs []event) (*decisionView, error) {
+	d := &decisionView{}
+	for _, e := range evs {
+		if e.Event == "approved" || e.Event == api.StateDenied {
+			d.At, d.GrantID = e.At, e.Grant
+		}
+	}
+	switch {
+	case r.DecidedBy == "":
+	case r.State == api.StateDenied:
+		d.Choice = "deny"
+	case r.DecidedBy == "grant":
+		d.Choice, d.GrantID = "auto", r.GrantID
+	case r.Kind == api.KindGrant:
+		d.Choice, d.GrantID, d.Grant = "approve", r.GrantID, r.Result.Grant
+		if d.Grant != nil {
+			d.Duration = d.Grant.DurationSeconds
+		}
+	case d.GrantID != 0:
+		d.Choice = "similar"
+		gs, err := s.listGrantsTx(ctx, s.db, `id = ?`, d.GrantID)
+		if err != nil {
+			return nil, err
+		}
+		if len(gs) == 1 {
+			d.Grant = &gs[0].GrantTerms
+			d.Duration = int64(gs[0].ExpiresAt.Sub(gs[0].CreatedAt) / time.Second)
+		}
+	default:
+		d.Choice = "approve"
+	}
+	return d, nil
 }

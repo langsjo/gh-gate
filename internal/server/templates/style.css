@@ -840,6 +840,37 @@ tbody tr:hover {
   background: var(--surface-hover);
 }
 
+/* Every cell links to the request, so the whole row is clickable. The links
+   are per cell because Safari does not position content against a <tr>. The
+   1px height lets each link stretch to the full row height. */
+.linked-rows tbody td {
+  padding: 0;
+  height: 1px;
+}
+
+.linked-rows tbody td.col-actions {
+  padding: 11px 14px;
+}
+
+.row-link {
+  display: block;
+  height: 100%;
+  padding: 11px 14px;
+  color: inherit;
+}
+
+.row-link:hover {
+  text-decoration: none;
+}
+
+.row-link.req-id-link {
+  color: var(--accent);
+}
+
+.linked-rows tbody tr:hover .req-id-link {
+  text-decoration: underline;
+}
+
 .col-id {
   white-space: nowrap;
   width: 1%;
@@ -1438,6 +1469,27 @@ img.att, video.att {
 .decision-card.similar-card {
   margin-top: 16px;
   border-top: 3px solid var(--accent);
+}
+
+.decision-summary {
+  margin: 0 0 16px;
+  font-size: 13.5px;
+  color: var(--ink-secondary);
+}
+
+.decision-card.chosen {
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.decision-card.not-chosen {
+  opacity: 0.55;
+}
+
+.decision-card :disabled {
+  cursor: default;
+  opacity: 1;
+  color: var(--ink);
+  background: var(--surface-subtle);
 }
 
 .decision-card h3 {

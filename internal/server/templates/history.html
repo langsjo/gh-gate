@@ -26,7 +26,7 @@
 
 {{if .Requests}}
 <div class="table-wrap">
-<table>
+<table class="linked-rows">
 <thead>
 <tr>
 <th class="col-id">#</th>
@@ -42,17 +42,17 @@
 <tbody>
 {{range .Requests}}
 <tr>
-<td class="col-id"><a href="/requests/{{.ID}}" class="req-id-link">#{{.ID}}</a></td>
-<td>
+<td class="col-id"><a href="/requests/{{.ID}}" class="row-link req-id-link">#{{.ID}}</a></td>
+<td><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">
 <span class="pill pill-mono">{{.Kind}}</span>
 {{with (target .)}}<span class="target-sub">{{.}}</span>{{end}}
-</td>
-<td class="mono">{{.Repo}}</td>
-<td><span class="state state-{{.State}}">{{.State}}</span></td>
-<td>{{if .DecidedBy}}{{.DecidedBy}}{{if .GrantID}} <span class="mono">#{{.GrantID}}</span>{{end}}{{else}}<span class="muted">&mdash;</span>{{end}}</td>
-<td>{{.RequesterLabel}}</td>
-<td class="col-time">{{time .CreatedAt}}</td>
-<td class="col-time">{{if not .FinishedAt.IsZero}}{{time .FinishedAt}}{{else}}<span class="muted">&mdash;</span>{{end}}</td>
+</a></td>
+<td class="mono"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{.Repo}}</a></td>
+<td><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true"><span class="state state-{{.State}}">{{.State}}</span></a></td>
+<td><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{if .DecidedBy}}{{.DecidedBy}}{{if .GrantID}} <span class="mono">#{{.GrantID}}</span>{{end}}{{else}}<span class="muted">&mdash;</span>{{end}}</a></td>
+<td><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{.RequesterLabel}}</a></td>
+<td class="col-time"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{time .CreatedAt}}</a></td>
+<td class="col-time"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{if not .FinishedAt.IsZero}}{{time .FinishedAt}}{{else}}<span class="muted">&mdash;</span>{{end}}</a></td>
 </tr>
 {{end}}
 </tbody>

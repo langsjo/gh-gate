@@ -317,3 +317,32 @@ func TestLateUploadNotFinalized(t *testing.T) {
 	e.srv.expire(t.Context())
 	mustState(t, e, r.ID, api.StateExpired)
 }
+
+func TestDecidedRequestPage(t *testing.T) {
+	e := newEnv(t)
+	denied := e.submit("issue", "create", testRepo, "--title", "Bug", "--body", "text")
+	if code := e.decide(denied, "deny", url.Values{"reason": {"too vague"}}); code != http.StatusSeeOther {
+		t.Fatalf("deny: %d", code)
+	}
+	page := e.page(denied)
+	for _, want := range []string{"Denied by the owner at", "disabled>too vague</textarea>", `deny-card chosen`, `approve-card not-chosen`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("denied page lacks %q", want)
+		}
+	}
+	if strings.Contains(page, `action="/requests/`) || strings.Contains(page, `name="hash"`) {
+		t.Error("denied page has a decision form")
+	}
+
+	// A grant duration outside the usual presets is accepted and shown.
+	approved := e.submit("issue", "create", testRepo, "--title", "Bug 2", "--body", "text")
+	if code := e.decide(approved, "approve", url.Values{"grant": {"on"}, "duration": {"90m"}, "bind_project": {"on"}}); code != http.StatusSeeOther {
+		t.Fatalf("approve with grant: %d", code)
+	}
+	page = e.page(approved)
+	for _, want := range []string{"creating grant <span class=\"mono\">#1</span> for similar requests", `similar-card chosen`, `value="1h30m0s"`, `name="bind_project" checked disabled`, `name="bind_thread" disabled`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("approved page lacks %q", want)
+		}
+	}
+}

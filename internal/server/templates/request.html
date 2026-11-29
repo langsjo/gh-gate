@@ -28,7 +28,7 @@
 {{if eq $r.DecidedBy "grant"}}<span>&middot; approved by grant <span class="mono">#{{$r.GrantID}}</span></span>{{else if $r.DecidedBy}}<span>&middot; decided by owner</span>{{end}}
 </p>
 </div>
-{{if eq $r.State "pending"}}
+{{if or (eq $r.State "pending") .Decision}}
 <a href="#decision" class="btn btn-sm">Jump to decision &darr;</a>
 {{end}}
 </div>
@@ -235,21 +235,32 @@
 <div class="grant-terms-box">Proposed: {{terms .}}</div>
 {{end}}{{end}}
 
-{{if eq $r.State "pending"}}
+{{$d := .Decision}}{{$ro := ne $r.State "pending"}}
+{{if or (eq $r.State "pending") $d}}
 <section id="decision" class="decision-section">
 <h2>Decision</h2>
-{{if eq $r.Kind "grant"}}{{with $.Grant}}
+{{with $d}}<p class="decision-summary">
+{{- if eq .Choice "deny"}}Denied by the owner
+{{- else if eq .Choice "auto"}}Approved by grant <span class="mono">#{{.GrantID}}</span>
+{{- else if eq .Choice "similar"}}Approved by the owner, creating grant <span class="mono">#{{.GrantID}}</span> for similar requests
+{{- else if and (eq .Choice "approve") .GrantID}}Approved by the owner, creating grant <span class="mono">#{{.GrantID}}</span>
+{{- else if eq .Choice "approve"}}Approved by the owner
+{{- else}}No decision was made; the request is {{$r.State}}{{end}}
+{{- if not .At.IsZero}} at <span class="mono">{{time .At}}</span>{{end}}.
+{{- if .Choice}} The decision is final; the form below shows what was chosen.{{end -}}
+</p>{{end}}
+{{if eq $r.Kind "grant"}}{{with $r.Payload.Grant}}{{$e := .}}{{if and $d $d.Grant}}{{$e = $d.Grant}}{{end}}
 <div class="decision-grid">
-{{if not $.KeyInactive}}
-<form method="post" action="/requests/{{$r.ID}}/approve" class="decision-card approve-card">
-<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
-<input type="hidden" name="hash" value="{{$r.ContentHash}}">
-<h3>Approve grant</h3>
-<p>You may shorten the duration, remove opt-ins or add bindings before approving.</p>
+{{if or $ro (not $.KeyInactive)}}
+<form{{if not $ro}} method="post" action="/requests/{{$r.ID}}/approve"{{end}} class="decision-card approve-card{{with $d}}{{if eq .Choice "approve" "auto"}} chosen{{else}} not-chosen{{end}}{{end}}">
+{{if not $ro}}<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
+<input type="hidden" name="hash" value="{{$r.ContentHash}}">{{end}}
+<h3>Approve grant{{with $d}}{{if eq .Choice "approve" "auto"}} <span class="pill pill-approve">chosen</span>{{end}}{{end}}</h3>
+{{if not $ro}}<p>You may shorten the duration, remove opt-ins or add bindings before approving.</p>{{end}}
 <div class="field">
 <label for="grant-duration">Duration</label>
 <div class="inline-controls">
-<input id="grant-duration" name="duration" value="{{dur .DurationSeconds}}" size="12" class="mono">
+<input id="grant-duration" name="duration" value="{{dur $e.DurationSeconds}}" size="12" class="mono"{{if $ro}} disabled{{end}}>
 <span class="field-hint">at most {{dur .DurationSeconds}}</span>
 </div>
 </div>
@@ -257,74 +268,78 @@
 <div class="field">
 <span class="field-label">Push opt-ins</span>
 <div class="check-group">
-{{if .AllowForce}}<label class="check-item"><input type="checkbox" name="allow_force" checked> allow force pushes</label>{{end}}
-{{if .AllowDelete}}<label class="check-item"><input type="checkbox" name="allow_delete" checked> allow deletion</label>{{end}}
-{{if .AllowWorkflows}}<label class="check-item"><input type="checkbox" name="allow_workflows" checked> allow .github/workflows/ changes</label>{{end}}
+{{if .AllowForce}}<label class="check-item"><input type="checkbox" name="allow_force"{{if $e.AllowForce}} checked{{end}}{{if $ro}} disabled{{end}}> allow force pushes</label>{{end}}
+{{if .AllowDelete}}<label class="check-item"><input type="checkbox" name="allow_delete"{{if $e.AllowDelete}} checked{{end}}{{if $ro}} disabled{{end}}> allow deletion</label>{{end}}
+{{if .AllowWorkflows}}<label class="check-item"><input type="checkbox" name="allow_workflows"{{if $e.AllowWorkflows}} checked{{end}}{{if $ro}} disabled{{end}}> allow .github/workflows/ changes</label>{{end}}
 </div>
 </div>
 {{end}}
 <div class="bindings-inset">
 <span class="bindings-inset-label">Bind to the requester's agent-written fields</span>
 <div class="check-group">
-<label class="check-item"><input type="checkbox" name="bind_thread"{{if .Thread}} checked{{end}}> thread</label>
-<label class="check-item"><input type="checkbox" name="bind_project"{{if .Project}} checked{{end}}> project</label>
-<label class="check-item"><input type="checkbox" name="bind_model"{{if .Model}} checked{{end}}> model</label>
+<label class="check-item"><input type="checkbox" name="bind_thread"{{if $e.Thread}} checked{{end}}{{if $ro}} disabled{{end}}> thread</label>
+<label class="check-item"><input type="checkbox" name="bind_project"{{if $e.Project}} checked{{end}}{{if $ro}} disabled{{end}}> project</label>
+<label class="check-item"><input type="checkbox" name="bind_model"{{if $e.Model}} checked{{end}}{{if $ro}} disabled{{end}}> model</label>
 </div>
 </div>
-<div class="decision-actions"><button class="btn-approve">Approve grant</button></div>
+{{if not $ro}}<div class="decision-actions"><button class="btn-approve">Approve grant</button></div>{{end}}
 </form>
 {{end}}
 
-<form method="post" action="/requests/{{$r.ID}}/deny" class="decision-card deny-card">
-<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
-<h3>Deny request</h3>
+<form{{if not $ro}} method="post" action="/requests/{{$r.ID}}/deny"{{end}} class="decision-card deny-card{{with $d}}{{if eq .Choice "deny"}} chosen{{else}} not-chosen{{end}}{{end}}">
+{{if not $ro}}<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">{{end}}
+<h3>Deny request{{with $d}}{{if eq .Choice "deny"}} <span class="pill pill-danger">chosen</span>{{end}}{{end}}</h3>
 <div class="field">
 <label for="deny-reason">Deny reason (shown to the agent)</label>
-<textarea id="deny-reason" name="reason" rows="4" placeholder="Explain what needs to change before resubmitting"></textarea>
+<textarea id="deny-reason" name="reason" rows="4" placeholder="{{if $ro}}No reason given{{else}}Explain what needs to change before resubmitting{{end}}"{{if $ro}} disabled{{end}}>{{if $ro}}{{$r.Reason}}{{end}}</textarea>
 </div>
-<div class="decision-actions"><button class="btn-danger-outline">Deny</button></div>
+{{if not $ro}}<div class="decision-actions"><button class="btn-danger-outline">Deny</button></div>{{end}}
 </form>
 </div>
 {{end}}{{else}}
 <div class="decision-grid">
-<form method="post" action="/requests/{{$r.ID}}/approve" class="decision-card approve-card">
-<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
-<input type="hidden" name="hash" value="{{$r.ContentHash}}">
-<h3>Approve request</h3>
+<form{{if not $ro}} method="post" action="/requests/{{$r.ID}}/approve"{{end}} class="decision-card approve-card{{with $d}}{{if eq .Choice "approve" "auto"}} chosen{{else}} not-chosen{{end}}{{end}}">
+{{if not $ro}}<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
+<input type="hidden" name="hash" value="{{$r.ContentHash}}">{{end}}
+<h3>Approve request{{with $d}}{{if eq .Choice "approve" "auto"}} <span class="pill pill-approve">chosen</span>{{end}}{{end}}</h3>
 <p>Single-use approval bound to the exact content hash and pinned references shown above.</p>
-<div class="decision-actions"><button class="btn-approve">Approve exactly as shown</button></div>
+{{if not $ro}}<div class="decision-actions"><button class="btn-approve">Approve exactly as shown</button></div>{{end}}
 </form>
 
-<form method="post" action="/requests/{{$r.ID}}/deny" class="decision-card deny-card">
-<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
-<h3>Deny request</h3>
+<form{{if not $ro}} method="post" action="/requests/{{$r.ID}}/deny"{{end}} class="decision-card deny-card{{with $d}}{{if eq .Choice "deny"}} chosen{{else}} not-chosen{{end}}{{end}}">
+{{if not $ro}}<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">{{end}}
+<h3>Deny request{{with $d}}{{if eq .Choice "deny"}} <span class="pill pill-danger">chosen</span>{{end}}{{end}}</h3>
 <div class="field">
 <label for="deny-reason">Deny reason (shown to the agent)</label>
-<textarea id="deny-reason" name="reason" rows="3" placeholder="Explain what needs to change before resubmitting"></textarea>
+<textarea id="deny-reason" name="reason" rows="3" placeholder="{{if $ro}}No reason given{{else}}Explain what needs to change before resubmitting{{end}}"{{if $ro}} disabled{{end}}>{{if $ro}}{{$r.Reason}}{{end}}</textarea>
 </div>
-<div class="decision-actions"><button class="btn-danger-outline">Deny</button></div>
+{{if not $ro}}<div class="decision-actions"><button class="btn-danger-outline">Deny</button></div>{{end}}
 </form>
 </div>
 
-{{with $.Similar}}
-<form method="post" action="/requests/{{$r.ID}}/approve" class="decision-card similar-card">
-<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
+{{with $.Similar}}{{$t := .}}{{$dur := "4h"}}{{if $ro}}{{$dur = ""}}{{end}}{{if and $d $d.Grant}}{{$t = $d.Grant}}{{$dur = dur $d.Duration}}{{end}}
+<form{{if not $ro}} method="post" action="/requests/{{$r.ID}}/approve"{{end}} class="decision-card similar-card{{with $d}}{{if eq .Choice "similar"}} chosen{{else}} not-chosen{{end}}{{end}}">
+{{if not $ro}}<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
 <input type="hidden" name="hash" value="{{$r.ContentHash}}">
-<input type="hidden" name="grant" value="on">
+<input type="hidden" name="grant" value="on">{{end}}
+<h3>Approve and allow similar{{with $d}}{{if eq .Choice "similar"}} <span class="pill pill-accent">chosen</span>{{end}}{{end}}</h3>
+<div class="field">
+<label for="similar-duration">Grant duration</label>
 <div class="inline-controls">
-<h3>Approve and allow similar for</h3>
-<select name="duration" aria-label="Grant duration"><option>1h</option><option selected>4h</option><option>24h</option><option>7d</option></select>
+<input id="similar-duration" name="duration" value="{{$dur}}" size="10" class="mono" required{{if $ro}} disabled{{end}}>
+{{if not $ro}}<span class="field-hint">e.g. 30m, 4h, 7d</span>{{end}}
 </div>
-<div class="grant-terms-box">Grant terms: {{terms .}}, from {{$r.RequesterLabel}} ({{$r.RequesterID}}).</div>
+</div>
+<div class="grant-terms-box">Grant terms: {{terms $t}}, from {{$r.RequesterLabel}} ({{$r.RequesterID}}).</div>
 <div class="bindings-inset">
 <span class="bindings-inset-label">Also bind to (agent-written, untrusted)</span>
 <div class="check-group">
-<label class="check-item"><input type="checkbox" name="bind_thread"> thread "{{$r.Fields.Thread}}"</label>
-<label class="check-item"><input type="checkbox" name="bind_project"> project "{{$r.Fields.Project}}"</label>
-<label class="check-item"><input type="checkbox" name="bind_model"> model "{{$r.Fields.Model}}"</label>
+<label class="check-item"><input type="checkbox" name="bind_thread"{{if $t.Thread}} checked{{end}}{{if $ro}} disabled{{end}}> thread "{{$r.Fields.Thread}}"</label>
+<label class="check-item"><input type="checkbox" name="bind_project"{{if $t.Project}} checked{{end}}{{if $ro}} disabled{{end}}> project "{{$r.Fields.Project}}"</label>
+<label class="check-item"><input type="checkbox" name="bind_model"{{if $t.Model}} checked{{end}}{{if $ro}} disabled{{end}}> model "{{$r.Fields.Model}}"</label>
 </div>
 </div>
-<div><button class="btn-primary">Approve and create grant</button></div>
+{{if not $ro}}<div><button class="btn-primary">Approve and create grant</button></div>{{end}}
 </form>
 {{end}}
 {{end}}
