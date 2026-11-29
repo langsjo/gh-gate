@@ -301,7 +301,7 @@ func TestAttachments(t *testing.T) {
 	var b bytes.Buffer
 	json.NewEncoder(&b).Encode(api.CreateRequest{Kind: api.KindComment, Repo: testRepo, Fields: api.Fields{Thread: "t", Project: "p", Why: "w", Model: "m"},
 		Payload: api.Payload{Number: 1, Body: ptr("gh-gate-attachment:3")}})
-	resp2, _ := http.Post(e.api.URL+"/api/requests", "application/json", &b)
+	resp2, _ := e.http.Post(e.api.URL+"/api/requests", "application/json", &b)
 	if resp2.StatusCode != 400 {
 		t.Fatalf("dangling placeholder: %s", resp2.Status)
 	}
@@ -347,7 +347,7 @@ func TestBranchNamesValidated(t *testing.T) {
 	post := func(p api.Payload, kind string) int {
 		var b bytes.Buffer
 		json.NewEncoder(&b).Encode(api.CreateRequest{Kind: kind, Repo: testRepo, Fields: api.Fields{Thread: "t", Project: "p", Why: "w", Model: "m"}, Payload: p})
-		resp, err := http.Post(e.api.URL+"/api/requests", "application/json", &b)
+		resp, err := e.http.Post(e.api.URL+"/api/requests", "application/json", &b)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -368,7 +368,7 @@ func TestBranchNamesValidated(t *testing.T) {
 	}
 	var b bytes.Buffer
 	json.NewEncoder(&b).Encode(api.CreateRequest{Kind: api.KindIssueCreate, Repo: "owner/..", Fields: api.Fields{Thread: "t", Project: "p", Why: "w", Model: "m"}, Payload: api.Payload{Title: ptr("t")}})
-	if resp, _ := http.Post(e.api.URL+"/api/requests", "application/json", &b); resp.StatusCode != 400 {
+	if resp, _ := e.http.Post(e.api.URL+"/api/requests", "application/json", &b); resp.StatusCode != 400 {
 		t.Errorf("repo owner/..: status %d", resp.StatusCode)
 	}
 }

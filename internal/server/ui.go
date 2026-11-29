@@ -82,7 +82,7 @@ func (s *Server) templates() map[string]*template.Template {
 		"is_url":     func(v string) bool { return strings.HasPrefix(v, "https://") || strings.HasPrefix(v, "http://") },
 	}
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"login", "pending", "request", "grants", "history"} {
+	for _, name := range []string{"login", "pending", "request", "grants", "keys", "history"} {
 		pages[name] = template.Must(template.New("layout.html").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/"+name+".html"))
 	}
 	return pages
@@ -385,19 +385,11 @@ func (s *Server) UIHandler() http.Handler {
 				inactive = append(inactive, g)
 			}
 		}
-		type requester struct{ ID, Label string }
-		var reqs []requester
-		rows, err := s.db.QueryContext(r.Context(), `SELECT requester_id, max(requester_label) FROM requests GROUP BY requester_id ORDER BY max(id) DESC`)
+		keys, err := s.listKeys(r.Context(), `revoked_at = 0 ORDER BY name`)
 		if err != nil {
 			return err
 		}
-		for rows.Next() {
-			var q requester
-			rows.Scan(&q.ID, &q.Label)
-			reqs = append(reqs, q)
-		}
-		rows.Close()
-		return render(w, r, "grants", sess, map[string]any{"Active": active, "Inactive": inactive, "Requesters": reqs, "Nav": "grants", "Title": "Grants"})
+		return render(w, r, "grants", sess, map[string]any{"Active": active, "Inactive": inactive, "Keys": keys, "Nav": "grants", "Title": "Grants"})
 	}))
 
 	mux.HandleFunc("POST /grants", auth(func(w http.ResponseWriter, r *http.Request, sess *session) error {
@@ -426,10 +418,13 @@ func (s *Server) UIHandler() http.Handler {
 		if t.DurationSeconds, err = parseDurationField(r.PostFormValue("duration")); err != nil {
 			return err
 		}
-		requester := r.PostFormValue("requester")
-		var label string
-		if err := s.db.QueryRowContext(r.Context(), `SELECT requester_label FROM requests WHERE requester_id = ? ORDER BY id DESC LIMIT 1`, requester).Scan(&label); err != nil {
-			return errf(400, "unknown requester")
+		keyID, _ := strconv.ParseInt(r.PostFormValue("key"), 10, 64)
+		keys, err := s.listKeys(r.Context(), `id = ? AND revoked_at = 0`, keyID)
+		if err != nil {
+			return err
+		}
+		if len(keys) == 0 {
+			return errf(400, "unknown or revoked API key")
 		}
 		if !validRepo(t.Repo) {
 			return errf(400, "repository must be owner/name")
@@ -439,7 +434,7 @@ func (s *Server) UIHandler() http.Handler {
 			return errf(400, "resolve %s: %v", t.Repo, err)
 		}
 		t.RepoID = repo.ID
-		if _, err := s.insertGrant(r.Context(), s.db, t, requester, label, "grants page"); err != nil {
+		if _, err := s.insertGrant(r.Context(), s.db, t, keys[0].requesterID(), keys[0].Name, "grants page"); err != nil {
 			return err
 		}
 		http.Redirect(w, r, "/grants", http.StatusSeeOther)
@@ -455,6 +450,47 @@ func (s *Server) UIHandler() http.Handler {
 			return err
 		}
 		http.Redirect(w, r, "/grants", http.StatusSeeOther)
+		return nil
+	}))
+
+	keysPage := func(w http.ResponseWriter, r *http.Request, sess *session, created *apiKey, token string) error {
+		keys, err := s.listKeys(r.Context(), `1 ORDER BY revoked_at != 0, id DESC`)
+		if err != nil {
+			return err
+		}
+		var active, revoked []*apiKey
+		for _, k := range keys {
+			if k.RevokedAt.IsZero() {
+				active = append(active, k)
+			} else {
+				revoked = append(revoked, k)
+			}
+		}
+		return render(w, r, "keys", sess, map[string]any{"Active": active, "Revoked": revoked, "Created": created, "Token": token, "Nav": "keys", "Title": "API keys"})
+	}
+
+	mux.HandleFunc("GET /keys", auth(func(w http.ResponseWriter, r *http.Request, sess *session) error {
+		return keysPage(w, r, sess, nil, "")
+	}))
+
+	// The new token is shown in this response only; it is not stored.
+	mux.HandleFunc("POST /keys", auth(func(w http.ResponseWriter, r *http.Request, sess *session) error {
+		k, token, err := s.createKey(r.Context(), r.PostFormValue("name"))
+		if err != nil {
+			return err
+		}
+		return keysPage(w, r, sess, k, token)
+	}))
+
+	mux.HandleFunc("POST /keys/{id}/revoke", auth(func(w http.ResponseWriter, r *http.Request, sess *session) error {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			return errNotFound
+		}
+		if err := s.revokeKey(r.Context(), id); err != nil {
+			return err
+		}
+		http.Redirect(w, r, "/keys", http.StatusSeeOther)
 		return nil
 	}))
 
@@ -665,8 +701,13 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 			}
 		}
 	}
+	active, err := keyActive(ctx, s.db, r.RequesterID)
+	if err != nil {
+		return nil, err
+	}
+	data["KeyInactive"] = !active
 	if r.State == api.StatePending {
-		if t := termsFor(r); t != nil {
+		if t := termsFor(r); t != nil && active {
 			data["Similar"] = t
 		}
 		if r.Kind == api.KindGrant && r.Payload.Grant != nil {

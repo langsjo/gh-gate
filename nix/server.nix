@@ -134,9 +134,9 @@ in
         type = types.bool;
         default = false;
         description = ''
-          Identify requesters by tailnet node through tailscaled's LocalAPI WhoIs.
-          Works with Tailscale and headscale. Callers without a tailnet identity are
-          refused.
+          Record each caller's tailnet node name, from tailscaled's LocalAPI WhoIs,
+          next to its IP. Works with Tailscale and headscale. Requesters are
+          identified by API key either way.
         '';
       };
       socket = mkOption {

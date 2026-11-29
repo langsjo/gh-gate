@@ -49,6 +49,7 @@ in
     programs.gh-gate = {
       enable = true;
       url = "http://127.0.0.1:8471";
+      keyFile = "/tmp/gh-gate-key";
     };
   };
 
@@ -95,16 +96,28 @@ in
         "git -C /tmp/agent commit -q -m hello",
     )
 
+    code = gate.succeed(
+        f"curl -s -o /dev/null -w '%{{http_code}}' -c /tmp/cookies -d username=owner -d password=secret {ui}/login"
+    )
+    assert code == "303", f"login returned {code}"
+
+    with subtest("an API key is created in the UI and required"):
+        out = gate.fail("gh-gate list 2>&1")
+        assert "API key" in out, out
+        page = gate.succeed(f"curl -sf -b /tmp/cookies {ui}/keys")
+        csrf = match(r'name="csrf" value="([^"]+)"', page)
+        page = gate.succeed(f"curl -sf -b /tmp/cookies -d csrf={csrf} -d name=vm-agent {ui}/keys")
+        gate.succeed(f"printf '%s\\n' {match(r'(ghgate_[0-9a-f]+)', page)} > /tmp/gh-gate-key")
+        gate.succeed("gh-gate list")
+        code = gate.succeed("curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8471/api/requests")
+        assert code == "401", f"keyless call returned {code}"
+
     with subtest("push is stored, approved in the UI and executed"):
         out = gate.succeed(f"cd /tmp/agent && gh-gate push owner/repo HEAD:main {fields}")
         req = request_id(out)
         before = gate.succeed("git --git-dir /var/lib/fakegh/owner/repo.git rev-parse main").strip()
         local = gate.succeed("git -C /tmp/agent rev-parse HEAD").strip()
         assert before != local, "pushed before approval"
-        code = gate.succeed(
-            f"curl -s -o /dev/null -w '%{{http_code}}' -c /tmp/cookies -d username=owner -d password=secret {ui}/login"
-        )
-        assert code == "303", f"login returned {code}"
         approve(req)
         out = gate.succeed(f"gh-gate wait {req}")
         remote = gate.succeed("git --git-dir /var/lib/fakegh/owner/repo.git rev-parse main").strip()

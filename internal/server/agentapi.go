@@ -34,10 +34,10 @@ func (s *Server) APIHandler() http.Handler {
 		r.Header.Del("Cookie")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
-		// Requesters are identified by network address, so a web page in a
-		// browser that can reach this listener would act as that requester.
-		// Browsers send Origin on every POST and Sec-Fetch-Site on requests
-		// they initiate; the CLI and git send neither.
+		// The agent API is for the CLI and git, which send neither Origin nor
+		// Sec-Fetch-Site. Browsers send Origin on every POST and
+		// Sec-Fetch-Site on requests they initiate, so web pages that can
+		// reach this listener are kept out of it.
 		if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
 			writeJSON(w, http.StatusForbidden, api.Error{Error: "browser requests are not accepted"})
 			return
@@ -216,7 +216,7 @@ func (s *Server) readCreate(w http.ResponseWriter, r *http.Request) (*api.Create
 func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	id, err := s.identify(r)
 	if err != nil {
-		writeJSON(w, 403, api.Error{Error: err.Error()})
+		s.writeErr(w, err)
 		return
 	}
 	cr, ups, err := s.readCreate(w, r)
@@ -702,7 +702,7 @@ func (s *Server) view(ctx context.Context, id int64) (*api.Request, error) {
 func (s *Server) ownRequest(w http.ResponseWriter, r *http.Request) (*request, identity, bool) {
 	who, err := s.identify(r)
 	if err != nil {
-		writeJSON(w, 403, api.Error{Error: err.Error()})
+		s.writeErr(w, err)
 		return nil, who, false
 	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -747,6 +747,14 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		break
 	}
+	// The key may have been revoked while the poll waited.
+	if active, err := keyActive(r.Context(), s.db, req.RequesterID); err != nil {
+		s.writeErr(w, err)
+		return
+	} else if !active {
+		s.writeErr(w, errf(401, "the API key is not valid or was revoked"))
+		return
+	}
 	v, err := s.view(r.Context(), req.ID)
 	if err != nil {
 		s.writeErr(w, err)
@@ -779,7 +787,7 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	who, err := s.identify(r)
 	if err != nil {
-		writeJSON(w, 403, api.Error{Error: err.Error()})
+		s.writeErr(w, err)
 		return
 	}
 	rows, err := s.listRequests(r.Context(), `requester_id = ? AND state IN (?, ?, ?) ORDER BY id`, who.ID, api.StateReserved, api.StatePending, api.StateExecuting)
@@ -873,6 +881,9 @@ func (s *Server) serveReceivePack(w http.ResponseWriter, r *http.Request, req *r
 		r.Body, r.ContentLength, r.TransferEncoding = spool, n, nil
 		r.Header.Del("Transfer-Encoding")
 	}
+	// The CGI environment would carry the API key to git and the hook.
+	r = r.Clone(r.Context())
+	r.Header.Del("Authorization")
 	dir := s.receiveDir(id)
 	h := &cgi.Handler{
 		Path: s.cfg.Git,

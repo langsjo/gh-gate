@@ -19,8 +19,8 @@ func (e *env) grantCount() int {
 
 func TestGrantFromRequestPage(t *testing.T) {
 	e := newEnv(t, trustLocal)
-	agent := e.proxy("100.64.0.1")
-	other := e.proxy("100.64.0.2")
+	agent := e.proxy("", e.key)
+	other := e.proxy("", e.newKey("other agent"))
 	push := func(u string, extra ...string) (int64, int, string) {
 		t.Helper()
 		code, out, errs := e.gateURL(u, append(append([]string{"push", testRepo, "HEAD:topic"}, extra...), e.fields...)...)
@@ -96,12 +96,12 @@ func TestGrantFromRequestPage(t *testing.T) {
 
 func TestGrantRevocationAndGrantsPage(t *testing.T) {
 	e := newEnv(t)
-	// The grants page lists requesters seen before.
+	// The grants page offers the active API keys.
 	issue := e.submit("issue", "create", testRepo, "--title", "target")
 	e.approve(issue)
 	e.wait(issue)
 
-	form := url.Values{"csrf": {e.csrf()}, "requester": {"ip:127.0.0.1"}, "kind": {"comment"}, "repo": {testRepo},
+	form := url.Values{"csrf": {e.csrf()}, "key": {"1"}, "kind": {"comment"}, "repo": {testRepo},
 		"target": {"1"}, "duration": {"2h"}}
 	if resp, body := e.uiDo("POST", "/grants", form); resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("create grant: %s %s", resp.Status, body)
@@ -226,4 +226,33 @@ func TestGrantDurationBounded(t *testing.T) {
 			t.Errorf("duration %q accepted", v)
 		}
 	}
+}
+
+func TestRevokedKeyMatchesNoGrant(t *testing.T) {
+	e := newEnv(t)
+	id := e.submit("issue", "create", testRepo, "--title", "x")
+	r := e.request(id)
+	// A grant created around the revocation, which revokeKey did not see.
+	terms := &api.GrantTerms{Kind: api.GrantIssueCreate, Repo: testRepo, RepoID: r.RepoID, DurationSeconds: 3600}
+	if _, err := e.srv.db.Exec(`UPDATE api_keys SET revoked_at = 1 WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.srv.insertGrant(t.Context(), e.srv.db, terms, r.RequesterID, r.RequesterLabel, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if e.srv.tryGrant(t.Context(), id) {
+		t.Fatal("grant claimed a request of a revoked key")
+	}
+	page := e.page(id)
+	if !strings.Contains(page, "API key is revoked") || strings.Contains(page, `name="grant"`) {
+		t.Fatal("revoked key not flagged, or grant option offered")
+	}
+	if code := e.decide(id, "approve", url.Values{"grant": {"on"}, "duration": {"1h"}}); code != 400 {
+		t.Fatalf("approve with grant for revoked key: %d", code)
+	}
+	mustState(t, e, id, api.StatePending)
+	// Approval without a grant still works.
+	e.approve(id)
+	e.srv.execWG.Wait()
+	mustState(t, e, id, api.StateDone)
 }

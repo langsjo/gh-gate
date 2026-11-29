@@ -75,6 +75,44 @@ type env struct {
 	clock  *fakeClock
 	cookie string
 	fields []string
+	key    string       // the default agent's API key
+	keyDir string       // holds key files
+	http   *http.Client // sends the default agent's key
+}
+
+// authTransport adds the default agent's API key to requests.
+type authTransport struct{ e *env }
+
+func (a authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	if r.Header.Get("Authorization") == "" {
+		r.Header.Set("Authorization", "Bearer "+a.e.key)
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// newKey creates an API key and returns its token.
+func (e *env) newKey(name string) string {
+	e.t.Helper()
+	_, token, err := e.srv.createKey(context.Background(), name)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return token
+}
+
+// keyFile writes token to a file for the CLI's --key-file.
+func (e *env) keyFile(token string) string {
+	e.t.Helper()
+	f, err := os.CreateTemp(e.keyDir, "key-*")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(token + "\n"); err != nil {
+		e.t.Fatal(err)
+	}
+	return f.Name()
 }
 
 func run(t *testing.T, dir string, args ...string) string {
@@ -153,6 +191,9 @@ func newEnv(t *testing.T, opts ...option) *env {
 		o(&e.cfg)
 	}
 	e.start()
+	e.keyDir = t.TempDir()
+	e.key = e.newKey("test-agent")
+	e.http = &http.Client{Transport: authTransport{e}}
 	t.Chdir(e.work)
 	return e
 }
@@ -199,8 +240,13 @@ func (e *env) gate(args ...string) (int, string, string) {
 }
 
 func (e *env) gateURL(u string, args ...string) (int, string, string) {
+	return e.gateAs(e.key, u, args...)
+}
+
+// gateAs runs the CLI with the API key token.
+func (e *env) gateAs(token, u string, args ...string) (int, string, string) {
 	var out, errb bytes.Buffer
-	code := cli.Main(append([]string{"--url", u}, args...), strings.NewReader(""), &out, &errb)
+	code := cli.Main(append([]string{"--url", u, "--key-file", e.keyFile(token)}, args...), strings.NewReader(""), &out, &errb)
 	return code, out.String(), errb.String()
 }
 
@@ -342,14 +388,20 @@ func (e *env) remoteTip(ref string) string {
 }
 
 // proxy returns a reverse proxy to the agent API that reports clientIP in
-// X-Forwarded-For, as a trusted proxy would.
-func (e *env) proxy(clientIP string) *httptest.Server {
+// X-Forwarded-For, as a trusted proxy would, and authenticates with the API
+// key token. Empty values leave the request unchanged.
+func (e *env) proxy(clientIP, token string) *httptest.Server {
 	target, _ := url.Parse(e.api.URL)
 	rp := httputil.NewSingleHostReverseProxy(target)
 	director := rp.Director
 	rp.Director = func(r *http.Request) {
 		director(r)
-		r.Header["X-Forwarded-For"] = []string{clientIP}
+		if clientIP != "" {
+			r.Header["X-Forwarded-For"] = []string{clientIP}
+		}
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
 	}
 	s := httptest.NewServer(rp)
 	e.t.Cleanup(s.Close)

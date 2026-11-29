@@ -21,6 +21,7 @@
 <nav class="nav-links" aria-label="Primary">
 <a href="/" class="nav-link{{if eq .Nav "pending"}} active{{end}}"{{if eq .Nav "pending"}} aria-current="page"{{end}}>Pending{{if .PendingCount}} <span class="nav-count">{{.PendingCount}}</span>{{end}}</a>
 <a href="/grants" class="nav-link{{if eq .Nav "grants"}} active{{end}}"{{if eq .Nav "grants"}} aria-current="page"{{end}}>Grants</a>
+<a href="/keys" class="nav-link{{if eq .Nav "keys"}} active{{end}}"{{if eq .Nav "keys"}} aria-current="page"{{end}}>API keys</a>
 <a href="/history" class="nav-link{{if eq .Nav "history"}} active{{end}}"{{if eq .Nav "history"}} aria-current="page"{{end}}>History</a>
 </nav>
 <div class="topbar-end">

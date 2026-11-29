@@ -46,11 +46,15 @@ Components:
   never retried automatically.
 - REST calls address repositories by id (`/repositories/{id}/...`). Pushes
   re-resolve the name to the stored id right before pushing.
+- Agents authenticate with API keys, created and revoked on the UI's API keys
+  page. Each key is one requester: requests, reservations and grants belong to
+  it, and the UI shows the key's name.
 - Grants are created on a request page ("Approve and allow similar"), on the
   grants page, or by agents (`gh-gate grant`, which the owner may narrow before
   approving). Kinds: pushes to one branch, comments on one PR or issue,
   title/body edits of one PR or issue, creating PRs, creating issues. Each grant
-  is bound to one requester identity and repository id and expires. Push grants
+  is bound to one API key and repository id, optionally also to the
+  agent-written thread, project or model, and expires. Push grants
   cover fast-forwards without workflow changes unless force, deletion or
   workflow changes are opted in.
 
@@ -87,15 +91,23 @@ The flake provides the package and NixOS modules:
     nixosConfigurations.agent-host = nixpkgs.lib.nixosSystem {
       modules = [
         gh-gate.nixosModules.client
-        { programs.gh-gate = { enable = true; url = "https://gate.example.net:8443"; }; }
+        {
+          programs.gh-gate = {
+            enable = true;
+            url = "https://gate.example.net:8443";
+            keyFile = "/run/secrets/gh-gate-key";
+          };
+        }
       ];
     };
   };
 }
 ```
 
-The client module installs `gh-gate` with `--url` set. Without NixOS, build with
-`nix build github:langsjo/gh-gate` and pass `--url` yourself.
+The client module installs `gh-gate` with `--url` and `--key-file` set.
+Without NixOS, build with `nix build github:langsjo/gh-gate` and pass them
+yourself. Create a key per agent on the UI's API keys page; the token is shown
+once.
 
 Create the password hash file:
 
@@ -129,21 +141,20 @@ The module options mirror the server flags (`gh-gate-server -h`). See
 | `maxAttachmentBytes` | 100 MiB | attachments per request (images are also capped at 10 MB each, up to 50 files) |
 | `retention` | `720h` | how long staging repositories and attachment files are kept after a request is final |
 | `secureCookie` | `true` | `Secure` flag on the session cookie |
-| `tailscale.enable` | `false` | identify requesters by tailnet node |
+| `tailscale.enable` | `false` | record callers' tailnet node names next to their IPs |
 | `github.apiUrl`, `github.uploadsUrl`, `github.gitUrl` | github.com URLs | change only for testing or GHES-like setups |
 
 ## Network and reverse proxy
 
 - Agents must be able to reach the agent API listener and must not be able to
-  reach the UI listener. Network access to the agent API is the only access
-  control on requesters; enforce it with firewall rules, VM network allowlists
-  or similar. The agent API serves no HTML, ignores cookies (which are not
-  port-scoped when both listeners share a hostname) and refuses requests
-  carrying browser `Origin` or `Sec-Fetch-Site` headers.
+  reach the UI listener. The agent API serves no HTML, ignores cookies (which
+  are not port-scoped when both listeners share a hostname) and refuses
+  requests carrying browser `Origin` or `Sec-Fetch-Site` headers.
 - Both listeners speak plain HTTP and are meant to sit behind a reverse proxy
   that terminates TLS. Keep `secureCookie = true` unless the UI is reached over
   plain HTTP on a trusted network.
-- The caller IP is the TCP peer, unless the peer is in `trustedProxies`; then it
+- The caller IP, recorded for information and used for login rate limits, is
+  the TCP peer, unless the peer is in `trustedProxies`; then it
   is the right-most `X-Forwarded-For` entry that is not a trusted proxy. A
   trusted proxy must replace the header or append the address it received the
   connection from (Caddy's default does). Requests from a trusted proxy with a
@@ -164,19 +175,26 @@ gate.example.net:8443 {
 
 ### Requester identity
 
-Without the Tailscale integration the trusted requester is the caller IP. With
-`tailscale.enable`, the gate asks the local tailscaled (Tailscale or headscale)
-who the caller's tailnet IP belongs to and uses the node's stable id; the UI
-shows the node name, tags or user. Callers without a tailnet identity are
-refused. Agents behind one node (for example VMs NATed through a host) share
-that node's identity. The service needs read access to the tailscaled socket
+The requester is the API key sent as `Authorization: Bearer <key>`. Only a
+hash of each key is stored. Revoking a key refuses it at once and revokes its
+grants. Its pending requests stay for the owner to decide; they are flagged,
+no grant applies to them, and approving them cannot create one. Key names are
+never reused. With
+`tailscale.enable`, the gate also asks the local tailscaled (Tailscale or
+headscale) which node the caller's IP belongs to and shows the node name next
+to the IP. The service then needs read access to the tailscaled socket
 (`tailscale.socket`).
 
 ## CLI
 
 ```
-gh-gate --url URL <command> [flags]
+gh-gate --url URL [--key-file FILE] <command> [flags]
 ```
+
+The API key comes from `--key-file`, else the file named by
+`GH_GATE_KEY_FILE`, else `GH_GATE_KEY`. For pushes it is passed to git as an
+HTTP header with `git --config-env`, so it does not appear in process
+arguments.
 
 Commands that create a request require `--thread`, `--project`, `--why` and
 `--model`, and accept `--revises <id>` and `--wait`:

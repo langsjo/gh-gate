@@ -23,7 +23,10 @@ import (
 // ExitRefused is returned when the gate refuses to create a request.
 const ExitRefused = 65
 
-const usage = `usage: gh-gate --url URL <command> [flags]
+const usage = `usage: gh-gate --url URL [--key-file FILE] <command> [flags]
+
+The API key comes from --key-file, else the file named by GH_GATE_KEY_FILE,
+else GH_GATE_KEY. Keys are created on the gate's API keys page.
 
 Commands that create a request (all need --thread, --project, --why, --model;
 optional --revises ID and --wait):
@@ -53,6 +56,7 @@ Other: 64 usage error, 65 the gate refused the request, 69 gate unreachable.
 
 type cli struct {
 	url    string
+	key    string
 	stdin  io.Reader
 	stdout io.Writer
 	stderr io.Writer
@@ -72,7 +76,13 @@ func (e *exitError) Error() string { return e.msg }
 
 // Main runs the CLI and returns the exit code.
 func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	c := &cli{stdin: stdin, stdout: stdout, stderr: stderr, hc: &http.Client{Timeout: 5 * time.Minute}}
+	// The agent API never redirects; following one could send the API key
+	// to another scheme, port or host.
+	hc := &http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return errors.New("the gate answered with a redirect; check --url")
+	}}
+	c := &cli{stdin: stdin, stdout: stdout, stderr: stderr, hc: hc}
+	keyFile := ""
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		a := args[0]
 		switch {
@@ -84,6 +94,14 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			c.url, args = args[1], args[2:]
 		case strings.HasPrefix(a, "--url="), strings.HasPrefix(a, "-url="):
 			c.url, args = a[strings.Index(a, "=")+1:], args[1:]
+		case a == "--key-file" || a == "-key-file":
+			if len(args) < 2 {
+				fmt.Fprint(stderr, usage)
+				return api.ExitUsage
+			}
+			keyFile, args = args[1], args[2:]
+		case strings.HasPrefix(a, "--key-file="), strings.HasPrefix(a, "-key-file="):
+			keyFile, args = a[strings.Index(a, "=")+1:], args[1:]
 		case a == "-h" || a == "--help":
 			fmt.Fprint(stdout, usage)
 			return 0
@@ -101,6 +119,14 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return api.ExitUsage
 	}
 	c.url = strings.TrimRight(c.url, "/")
+	if args[0] != "help" {
+		key, err := readKey(keyFile)
+		if err != nil {
+			fmt.Fprintf(stderr, "gh-gate: %v\n", err)
+			return api.ExitUsage
+		}
+		c.key = key
+	}
 	err := c.run(args)
 	var ue usageError
 	var ee *exitError
@@ -309,6 +335,50 @@ func (c *cli) run(args []string) error {
 	return usageError("unknown command " + args[0])
 }
 
+// readKey returns the API key from keyFile, GH_GATE_KEY_FILE or GH_GATE_KEY.
+func readKey(keyFile string) (string, error) {
+	if keyFile == "" {
+		keyFile = os.Getenv("GH_GATE_KEY_FILE")
+	}
+	key := os.Getenv("GH_GATE_KEY")
+	if keyFile != "" {
+		b, err := os.ReadFile(keyFile)
+		if err != nil {
+			return "", fmt.Errorf("read API key: %w", err)
+		}
+		key = string(b)
+	}
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return "", errors.New("an API key is required: pass --key-file or set GH_GATE_KEY_FILE or GH_GATE_KEY")
+	}
+	if strings.ContainsAny(key, "\r\n") {
+		return "", errors.New("the API key must be a single line")
+	}
+	return key, nil
+}
+
+// gitAuth returns git options, and the environment entries they read, that
+// send the API key as an HTTP header for requests to pushURL. The options
+// have command-line precedence and are scoped to the exact upload URL, so
+// other configuration cannot override them. Values go through --config-env:
+// the key stays out of process listings, and git splits -c at the first "=",
+// which a URL path may contain. The empty value first clears extra headers
+// from other configuration, which could otherwise send a different
+// Authorization header, and redirects are not followed.
+func (c *cli) gitAuth(pushURL string) (args, env []string) {
+	section := "http." + pushURL
+	return []string{
+		"--config-env=" + section + ".extraHeader=GH_GATE_GIT_EMPTY",
+		"--config-env=" + section + ".extraHeader=GH_GATE_GIT_AUTH",
+		"--config-env=" + section + ".followRedirects=GH_GATE_GIT_FALSE",
+	}, []string{
+		"GH_GATE_GIT_EMPTY=",
+		"GH_GATE_GIT_AUTH=Authorization: Bearer " + c.key,
+		"GH_GATE_GIT_FALSE=false",
+	}
+}
+
 // call performs an agent API call. Gate refusals become exitError with
 // ExitRefused; transport problems are returned as plain errors.
 func (c *cli) call(method, path string, body io.Reader, contentType string, out any) error {
@@ -319,6 +389,7 @@ func (c *cli) call(method, path string, body io.Reader, contentType string, out 
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
+	req.Header.Set("Authorization", "Bearer "+c.key)
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return err
@@ -545,8 +616,10 @@ func (c *cli) push(args []string) error {
 		return err
 	}
 	if r.State == api.StateReserved {
-		cmd := exec.Command("git", "push", "--no-verify", c.url+r.PushURL, fmt.Sprintf("%s:refs/gh-gate/%d", oid, r.ID))
-		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+		pushURL := c.url + r.PushURL
+		authArgs, authEnv := c.gitAuth(pushURL)
+		cmd := exec.Command("git", append(authArgs, "push", "--no-verify", pushURL, fmt.Sprintf("%s:refs/gh-gate/%d", oid, r.ID))...)
+		cmd.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0"), authEnv...)
 		cmd.Stdout, cmd.Stderr = c.stderr, c.stderr
 		if err := cmd.Run(); err != nil {
 			c.call("POST", fmt.Sprintf("/api/requests/%d/cancel", r.ID), nil, "", nil)

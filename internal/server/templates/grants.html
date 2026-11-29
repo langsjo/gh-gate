@@ -45,9 +45,9 @@
 <input type="hidden" name="csrf" value="{{.Session.CSRF}}">
 <div class="form-grid">
 <div class="field">
-<label for="grant-requester">Requester</label>
-<select id="grant-requester" name="requester" required>
-{{range .Requesters}}<option value="{{.ID}}">{{.Label}} ({{.ID}})</option>{{end}}
+<label for="grant-requester">API key</label>
+<select id="grant-requester" name="key" required>
+{{range .Keys}}<option value="{{.ID}}">{{.Name}} (key:{{.ID}})</option>{{end}}
 </select>
 </div>
 

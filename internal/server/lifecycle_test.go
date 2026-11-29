@@ -79,7 +79,7 @@ func TestExpiry(t *testing.T) {
 	var body2 bytes.Buffer
 	json.NewEncoder(&body2).Encode(api.CreateRequest{Kind: api.KindPush, Repo: testRepo,
 		Fields: api.Fields{Thread: "t", Project: "p", Why: "w", Model: "m"}, Payload: api.Payload{Ref: "refs/heads/late"}})
-	resp, err := http.Post(e.api.URL+"/api/requests", "application/json", &body2)
+	resp, err := e.http.Post(e.api.URL+"/api/requests", "application/json", &body2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestExpiry(t *testing.T) {
 	json.NewDecoder(resp.Body).Decode(&r)
 	resp.Body.Close()
 	e.clock.Advance(2 * time.Hour)
-	if resp, _ := http.Get(e.api.URL + r.PushURL + "/info/refs?service=git-receive-pack"); resp.StatusCode != http.StatusForbidden {
+	if resp, _ := e.http.Get(e.api.URL + r.PushURL + "/info/refs?service=git-receive-pack"); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expired reservation served discovery: %s", resp.Status)
 	}
 	e.srv.expire(t.Context())
@@ -300,7 +300,7 @@ func TestLateUploadNotFinalized(t *testing.T) {
 	var body bytes.Buffer
 	json.NewEncoder(&body).Encode(api.CreateRequest{Kind: api.KindPush, Repo: testRepo,
 		Fields: api.Fields{Thread: "t", Project: "p", Why: "w", Model: "m"}, Payload: api.Payload{Ref: "refs/heads/late"}})
-	resp, err := http.Post(e.api.URL+"/api/requests", "application/json", &body)
+	resp, err := e.http.Post(e.api.URL+"/api/requests", "application/json", &body)
 	if err != nil {
 		t.Fatal(err)
 	}

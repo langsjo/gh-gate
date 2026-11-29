@@ -45,6 +45,11 @@ func (s *Server) approve(ctx context.Context, id int64, hash string, terms *api.
 		if err != nil {
 			return 0, err
 		}
+		if ok, err := keyActive(ctx, tx, r.RequesterID); err != nil {
+			return 0, err
+		} else if !ok {
+			return 0, errf(400, "the request's API key is revoked or predates API keys; approve without a grant")
+		}
 		if grantID, err = s.insertGrant(ctx, tx, terms, r.RequesterID, r.RequesterLabel, fmt.Sprintf("approval of request #%d", id)); err != nil {
 			return 0, err
 		}
@@ -97,6 +102,11 @@ func (s *Server) tryGrant(ctx context.Context, id int64) bool {
 	defer tx.Rollback()
 	r, err := s.getRequestTx(ctx, tx, id)
 	if err != nil || r.State != api.StatePending || r.Kind == api.KindGrant || r.Kind == api.KindPRMerge {
+		return false
+	}
+	// A key revoked after the request was authenticated, or a network
+	// identity from before API keys, matches no grant.
+	if ok, err := keyActive(ctx, tx, r.RequesterID); err != nil || !ok {
 		return false
 	}
 	grants, err := s.listGrantsTx(ctx, tx, `requester_id = ? AND repo_id = ? AND revoked_at = 0 AND expires_at > ? ORDER BY id`,

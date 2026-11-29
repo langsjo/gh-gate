@@ -98,7 +98,7 @@ func TestAdvertisementDisclosesOnlyTarget(t *testing.T) {
 		var body bytes.Buffer
 		json.NewEncoder(&body).Encode(api.CreateRequest{Kind: api.KindPush, Repo: testRepo, Bases: bases,
 			Fields: api.Fields{Thread: "t", Project: "p", Why: "w", Model: "m"}, Payload: api.Payload{Ref: ref}})
-		resp, err := http.Post(e.api.URL+"/api/requests", "application/json", &body)
+		resp, err := e.http.Post(e.api.URL+"/api/requests", "application/json", &body)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,7 +108,7 @@ func TestAdvertisementDisclosesOnlyTarget(t *testing.T) {
 		if r.State != api.StateReserved {
 			t.Fatalf("not reserved: %+v", r)
 		}
-		adv, err := http.Get(e.api.URL + r.PushURL + "/info/refs?service=git-receive-pack")
+		adv, err := e.http.Get(e.api.URL + r.PushURL + "/info/refs?service=git-receive-pack")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -132,7 +132,7 @@ func TestAdvertisementDisclosesOnlyTarget(t *testing.T) {
 		}
 		// Upload-pack and dumb HTTP are not served.
 		for _, path := range []string{"/info/refs?service=git-upload-pack", "/info/refs", "/HEAD", "/objects/info/packs"} {
-			resp, err := http.Get(e.api.URL + r.PushURL + path)
+			resp, err := e.http.Get(e.api.URL + r.PushURL + path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -141,7 +141,7 @@ func TestAdvertisementDisclosesOnlyTarget(t *testing.T) {
 				t.Errorf("%s served with 200", path)
 			}
 		}
-		resp, err = http.Post(e.api.URL+r.PushURL+"/git-upload-pack", "application/x-git-upload-pack-request", strings.NewReader("0000"))
+		resp, err = e.http.Post(e.api.URL+r.PushURL+"/git-upload-pack", "application/x-git-upload-pack-request", strings.NewReader("0000"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -200,8 +200,8 @@ func TestPushIdentityRefused(t *testing.T) {
 func TestReservationReplacementRefused(t *testing.T) {
 	e := newEnv(t, trustLocal)
 	first := commit(t, e.work, testName, testEmail, "e.txt", "e\n", "first")
-	a := e.proxy("100.64.0.1")
-	b := e.proxy("100.64.0.2")
+	a := e.proxy("", e.key)
+	b := e.proxy("", e.newKey("other agent"))
 	code, out, errs := e.gateURL(a.URL, append([]string{"push", testRepo, "HEAD:main"}, e.fields...)...)
 	if code != 0 {
 		t.Fatalf("push: %d %s %s", code, out, errs)
@@ -506,7 +506,7 @@ func TestReceiveRepoAppearsConfigured(t *testing.T) {
 	var body bytes.Buffer
 	json.NewEncoder(&body).Encode(api.CreateRequest{Kind: api.KindPush, Repo: testRepo,
 		Fields: api.Fields{Thread: "t", Project: "p", Why: "w", Model: "m"}, Payload: api.Payload{Ref: "refs/heads/y"}})
-	resp, err := http.Post(e.api.URL+"/api/requests", "application/json", &body)
+	resp, err := e.http.Post(e.api.URL+"/api/requests", "application/json", &body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -514,7 +514,7 @@ func TestReceiveRepoAppearsConfigured(t *testing.T) {
 	json.NewDecoder(resp.Body).Decode(&r)
 	resp.Body.Close()
 	os.RemoveAll(e.srv.receiveDir(r.ID))
-	if resp, _ := http.Get(e.api.URL + r.PushURL + "/info/refs?service=git-receive-pack"); resp.StatusCode != http.StatusServiceUnavailable {
+	if resp, _ := e.http.Get(e.api.URL + r.PushURL + "/info/refs?service=git-receive-pack"); resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("missing receive repository: %s", resp.Status)
 	}
 }
@@ -562,7 +562,7 @@ func TestIncomingUsesLiveCache(t *testing.T) {
 	var body bytes.Buffer
 	json.NewEncoder(&body).Encode(api.CreateRequest{Kind: api.KindPush, Repo: testRepo,
 		Fields: api.Fields{Thread: "t", Project: "p", Why: "w", Model: "m"}, Payload: api.Payload{Ref: "refs/heads/topic"}})
-	resp, err := http.Post(e.api.URL+"/api/requests", "application/json", &body)
+	resp, err := e.http.Post(e.api.URL+"/api/requests", "application/json", &body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -590,7 +590,7 @@ func TestIncomingUsesLiveCache(t *testing.T) {
 
 	run(t, e.work, "git", "checkout", "-q", x)
 	a := commit(t, e.work, testName, testEmail, "a.txt", "a\n", "mine on x")
-	cmd := exec.Command("git", "push", e.api.URL+r.PushURL, fmt.Sprintf("%s:refs/gh-gate/%d", a, r.ID))
+	cmd := exec.Command("git", "-c", "http.extraHeader=Authorization: Bearer "+e.key, "push", e.api.URL+r.PushURL, fmt.Sprintf("%s:refs/gh-gate/%d", a, r.ID))
 	cmd.Dir = e.work
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("push refused: %v\n%s", err, out)
@@ -639,6 +639,26 @@ func TestPaddedCommitIdentity(t *testing.T) {
 	id := e.submit("push", testRepo, "HEAD:topic")
 	if r := e.request(id); r.State != api.StatePending {
 		t.Fatalf("state %s: %s", r.State, r.Result.Error)
+	}
+}
+
+func TestRevokedKeyCannotUpload(t *testing.T) {
+	e := newEnv(t)
+	var body bytes.Buffer
+	json.NewEncoder(&body).Encode(api.CreateRequest{Kind: api.KindPush, Repo: testRepo,
+		Fields: api.Fields{Thread: "t", Project: "p", Why: "w", Model: "m"}, Payload: api.Payload{Ref: "refs/heads/x"}})
+	resp, err := e.http.Post(e.api.URL+"/api/requests", "application/json", &body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r api.Request
+	json.NewDecoder(resp.Body).Decode(&r)
+	resp.Body.Close()
+	if err := e.srv.revokeKey(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if resp, _ := e.http.Get(e.api.URL + r.PushURL + "/info/refs?service=git-receive-pack"); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("revoked key got discovery: %s", resp.Status)
 	}
 }
 

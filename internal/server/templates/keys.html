@@ -1,0 +1,88 @@
+{{define "content"}}
+<div class="page-head">
+<div>
+<h1>API keys</h1>
+<p class="page-subtitle">Agents authenticate to the agent API with a key. Each key is one requester: grants, reservations and request ownership are bound to it. Revoking a key also revokes its grants.</p>
+</div>
+</div>
+
+{{with .Created}}
+<div class="panel panel-pad">
+<p><strong>Key “{{.Name}}” created (key:{{.ID}}).</strong> Copy it now; it is not shown again.</p>
+<pre class="mono">{{$.Token}}</pre>
+<p class="field-hint">Store it in a file the agent's account can read and pass it with <span class="mono">--key-file</span> or <span class="mono">GH_GATE_KEY</span>.</p>
+</div>
+{{end}}
+
+<h2>Active</h2>
+{{if .Active}}
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th class="col-id">#</th>
+<th>Name</th>
+<th>Created</th>
+<th>Last used</th>
+<th class="col-actions"></th>
+</tr>
+</thead>
+<tbody>
+{{range .Active}}
+<tr>
+<td class="col-id mono">#{{.ID}}</td>
+<td>{{.Name}}<span class="target-sub">key:{{.ID}}</span></td>
+<td class="col-time">{{time .CreatedAt}}</td>
+<td class="col-time">{{if .LastUsedAt.IsZero}}<span class="muted">never</span>{{else}}{{time .LastUsedAt}}{{end}}</td>
+<td class="col-actions">
+<form method="post" action="/keys/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.Session.CSRF}}"><button class="btn-danger-outline btn-sm">Revoke</button></form>
+</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{else}}
+<div class="empty-state"><p>No active keys. Agents cannot submit requests until a key exists.</p></div>
+{{end}}
+
+<h2>Create</h2>
+<form method="post" action="/keys" class="panel panel-pad">
+<input type="hidden" name="csrf" value="{{.Session.CSRF}}">
+<div class="form-grid">
+<div class="field">
+<label for="key-name">Name</label>
+<input id="key-name" name="name" placeholder="e.g. laptop-claude" maxlength="64" required>
+</div>
+<div class="form-span-full">
+<button class="btn-primary">Create key</button>
+</div>
+</div>
+</form>
+
+{{if .Revoked}}
+<h2>Revoked</h2>
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th class="col-id">#</th>
+<th>Name</th>
+<th>Created</th>
+<th>Revoked</th>
+</tr>
+</thead>
+<tbody>
+{{range .Revoked}}
+<tr>
+<td class="col-id mono muted">#{{.ID}}</td>
+<td class="secondary">{{.Name}}</td>
+<td class="col-time">{{time .CreatedAt}}</td>
+<td class="col-time">{{time .RevokedAt}}</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{end}}
+{{end}}

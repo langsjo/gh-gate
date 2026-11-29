@@ -207,6 +207,11 @@ func (s *Server) approveGrantRequest(ctx context.Context, id int64, hash string,
 	if r.Kind != api.KindGrant || r.Payload.Grant == nil {
 		return 0, errf(400, "not a grant request")
 	}
+	if ok, err := keyActive(ctx, tx, r.RequesterID); err != nil {
+		return 0, err
+	} else if !ok {
+		return 0, errf(400, "the request's API key is revoked or predates API keys")
+	}
 	changed, err := narrowTerms(r.Payload.Grant, effective)
 	if err != nil {
 		return 0, err

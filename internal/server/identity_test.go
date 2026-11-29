@@ -9,8 +9,10 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/langsjo/gh-gate/internal/api"
 )
@@ -88,34 +90,105 @@ func fakeTailscaled(t *testing.T, nodes map[string][2]string) string {
 	return sock
 }
 
-func TestTailscaleIdentity(t *testing.T) {
-	var sock string
+func TestTailscaleOrigin(t *testing.T) {
 	e := newEnv(t, trustLocal, func(c *Config) {
-		sock = fakeTailscaled(t, map[string][2]string{"100.64.0.1": {"nStable1", "agent-host-1"}, "100.64.0.2": {"nStable2", "agent-host-2"}})
-		c.Tailscale, c.TailscaleSocket = true, sock
+		c.Tailscale, c.TailscaleSocket = true, fakeTailscaled(t, map[string][2]string{"100.64.0.1": {"nStable1", "agent-host-1"}})
 	})
-	a := e.proxy("100.64.0.1")
-	outsider := e.proxy("203.0.113.9")
-	code, out, errs := e.gateURL(a.URL, append([]string{"issue", "create", testRepo, "--title", "x"}, e.fields...)...)
-	if code != 0 {
-		t.Fatalf("%d %s %s", code, out, errs)
+	// The tailnet node is recorded for information; the key is the identity,
+	// and callers outside the tailnet are not refused.
+	for _, ip := range []string{"100.64.0.1", "203.0.113.9"} {
+		p := e.proxy(ip, "")
+		code, out, errs := e.gateURL(p.URL, append([]string{"issue", "create", testRepo, "--title", "x"}, e.fields...)...)
+		if code != 0 {
+			t.Fatalf("%s: %d %s %s", ip, code, out, errs)
+		}
+		var id int64
+		fmt.Sscanf(out, "request #%d", &id)
+		r := e.request(id)
+		want := ip
+		if ip == "100.64.0.1" {
+			want = "100.64.0.1 (agent-host-1.tail.example [tag:agent])"
+		}
+		if r.RequesterID != "key:1" || r.RequesterLabel != "test-agent" || r.CallerIP != want {
+			t.Fatalf("identity %q %q %q", r.RequesterID, r.RequesterLabel, r.CallerIP)
+		}
 	}
-	var id int64
-	fmt.Sscanf(out, "request #%d", &id)
-	r := e.request(id)
-	if r.RequesterID != "node:nStable1" || r.RequesterLabel != "agent-host-1.tail.example [tag:agent]" || r.CallerIP != "100.64.0.1" {
-		t.Fatalf("identity %q %q %q", r.RequesterID, r.RequesterLabel, r.CallerIP)
+}
+
+func TestAPIKeys(t *testing.T) {
+	e := newEnv(t)
+	call := func(token string) int {
+		req, _ := http.NewRequest("GET", e.api.URL+"/api/requests", nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
 	}
-	code, _, errs = e.gateURL(outsider.URL, append([]string{"issue", "create", testRepo, "--title", "x"}, e.fields...)...)
-	if code != cliRefused || !strings.Contains(errs, "tailnet identity") {
-		t.Fatalf("non-tailnet caller: %d %s", code, errs)
+	if code := call(""); code != http.StatusUnauthorized {
+		t.Fatalf("no key: %d", code)
 	}
-	// Grants bind the node's stable id.
+	if code := call("ghgate_wrong"); code != http.StatusUnauthorized {
+		t.Fatalf("wrong key: %d", code)
+	}
+	if code := call(e.key); code != 200 {
+		t.Fatalf("valid key: %d", code)
+	}
+	if code, _, errs := e.gateAs("", e.api.URL, "list"); code != 64 || !strings.Contains(errs, "API key is required") {
+		t.Fatalf("CLI without key: %d %s", code, errs)
+	}
+
+	// The keys page creates a key and shows its token once.
+	resp, body := e.uiDo("POST", "/keys", url.Values{"csrf": {e.csrf()}, "name": {"ci bot"}})
+	m := regexp.MustCompile(`ghgate_[0-9a-f]{64}`).FindString(body)
+	if resp.StatusCode != 200 || m == "" {
+		t.Fatalf("create key: %s", resp.Status)
+	}
+	if _, page := e.uiDo("GET", "/keys", nil); strings.Contains(page, m) || !strings.Contains(page, "ci bot") {
+		t.Fatal("keys page shows the token again or misses the key")
+	}
+	if resp, _ := e.uiDo("POST", "/keys", url.Values{"csrf": {e.csrf()}, "name": {"ci bot"}}); resp.StatusCode != 400 {
+		t.Fatalf("duplicate name: %s", resp.Status)
+	}
+
+	// The key's name is the requester; grants bind to the key.
+	id := e.submit("issue", "create", testRepo, "--title", "x")
+	if r := e.request(id); r.RequesterID != "key:1" || r.RequesterLabel != "test-agent" {
+		t.Fatalf("requester %q %q", r.RequesterID, r.RequesterLabel)
+	}
+	if !strings.Contains(e.page(id), "test-agent") {
+		t.Fatal("key name not shown on the request page")
+	}
 	e.decide(id, "approve", url.Values{"grant": {"on"}, "duration": {"1h"}})
-	var g string
-	e.srv.db.QueryRow(`SELECT requester_id FROM grants`).Scan(&g)
-	if g != "node:nStable1" {
-		t.Fatalf("grant bound to %q", g)
+	if code, out := e.wait(id); code != 0 {
+		t.Fatalf("wait: %d %s", code, out)
+	}
+	// Another key does not see or use the first key's requests and grants.
+	code, out, errs := e.gateAs(m, e.api.URL, append([]string{"issue", "create", testRepo, "--title", "y"}, e.fields...)...)
+	var other int64
+	if _, err := fmt.Sscanf(out, "request #%d", &other); code != 0 || err != nil {
+		t.Fatalf("second key: %d %s %s", code, out, errs)
+	}
+	mustState(t, e, other, api.StatePending)
+	if code, _, _ := e.gateAs(m, e.api.URL, "status", fmt.Sprint(id)); code == 0 {
+		t.Fatal("second key read the first key's request")
+	}
+
+	// Revoking a key refuses it and revokes its grants.
+	if resp, _ := e.uiDo("POST", "/keys/1/revoke", url.Values{"csrf": {e.csrf()}}); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("revoke: %s", resp.Status)
+	}
+	if code := call(e.key); code != http.StatusUnauthorized {
+		t.Fatalf("revoked key: %d", code)
+	}
+	var active int
+	e.srv.db.QueryRow(`SELECT count(*) FROM grants WHERE revoked_at = 0`).Scan(&active)
+	if active != 0 {
+		t.Fatalf("%d grants of the revoked key still active", active)
 	}
 }
 
@@ -191,7 +264,7 @@ func TestUISecurity(t *testing.T) {
 	mustState(t, e, id, api.StatePending)
 
 	// Requests are visible only to their requester through the agent API.
-	if resp, _ := http.Get(e.api.URL + "/api/requests/999"); resp.StatusCode != 404 {
+	if resp, _ := e.http.Get(e.api.URL + "/api/requests/999"); resp.StatusCode != 404 {
 		t.Fatalf("missing request: %s", resp.Status)
 	}
 }
@@ -224,5 +297,27 @@ func TestAgentAPIRefusesBrowserRequests(t *testing.T) {
 	}
 	if rows, _ := e.srv.listRequests(t.Context(), `1 = 1`); len(rows) != 0 {
 		t.Fatalf("browser request stored: %d rows", len(rows))
+	}
+}
+
+func TestStatusPollRechecksKey(t *testing.T) {
+	e := newEnv(t)
+	id := e.submit("issue", "create", testRepo, "--title", "x")
+	got := make(chan int, 1)
+	go func() {
+		resp, err := e.http.Get(fmt.Sprintf("%s/api/requests/%d?wait=2", e.api.URL, id))
+		if err != nil {
+			got <- 0
+			return
+		}
+		resp.Body.Close()
+		got <- resp.StatusCode
+	}()
+	time.Sleep(500 * time.Millisecond)
+	if err := e.srv.revokeKey(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-got; code != http.StatusUnauthorized {
+		t.Fatalf("poll after revocation: %d", code)
 	}
 }

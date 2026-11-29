@@ -53,7 +53,7 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.DurationVar(&cfg.Retention, "retention", cfg.Retention, "how long attachment files and staging repositories are kept after a request is final")
 	fs.BoolVar(&cfg.SecureCookie, "secure-cookie", cfg.SecureCookie, "set the Secure flag on the session cookie")
 	fs.StringVar(&cfg.StateDir, "state-dir", cfg.StateDir, "state directory")
-	fs.BoolVar(&cfg.Tailscale, "tailscale", false, "identify requesters through tailscaled's WhoIs")
+	fs.BoolVar(&cfg.Tailscale, "tailscale", false, "record callers' tailnet node names through tailscaled's WhoIs")
 	fs.StringVar(&cfg.TailscaleSocket, "tailscale-socket", cfg.TailscaleSocket, "tailscaled LocalAPI socket")
 	fs.StringVar(&cfg.GitHubAPI, "github-api-url", cfg.GitHubAPI, "GitHub REST API base URL (for testing or GHES-like setups)")
 	fs.StringVar(&cfg.GitHubUploads, "github-uploads-url", cfg.GitHubUploads, "GitHub uploads base URL (for testing or GHES-like setups)")

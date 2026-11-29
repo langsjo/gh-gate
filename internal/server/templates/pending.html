@@ -36,7 +36,7 @@
 {{with (target .)}}<span class="target-sub">{{.}}</span>{{end}}
 </td>
 <td class="mono">{{.Repo}}</td>
-<td>{{.RequesterLabel}}</td>
+<td>{{.RequesterLabel}}<span class="target-sub">{{.RequesterID}}</span></td>
 <td>{{.Fields.Project}}</td>
 <td>{{.Fields.Thread}}</td>
 <td class="col-time">{{time .CreatedAt}}</td>

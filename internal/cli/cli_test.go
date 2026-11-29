@@ -3,8 +3,10 @@ package cli
 import (
 	"flag"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -37,5 +39,49 @@ func TestAttachToBody(t *testing.T) {
 	}
 	if got := attachToBody("", "", files[:1]); got != `![Alt \[x\]](gh-gate-attachment:0)` {
 		t.Fatalf("empty body: %s", got)
+	}
+}
+
+func TestReadKey(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	os.WriteFile(a, []byte("key-a\n"), 0o600)
+	os.WriteFile(b, []byte("key-b\n"), 0o600)
+	t.Setenv("GH_GATE_KEY", "key-env")
+	t.Setenv("GH_GATE_KEY_FILE", b)
+	for _, c := range []struct{ flag, want string }{{a, "key-a"}, {"", "key-b"}} {
+		if got, err := readKey(c.flag); err != nil || got != c.want {
+			t.Errorf("readKey(%q) = %q, %v; want %q", c.flag, got, err, c.want)
+		}
+	}
+	t.Setenv("GH_GATE_KEY_FILE", "")
+	if got, _ := readKey(""); got != "key-env" {
+		t.Errorf("env key: %q", got)
+	}
+	t.Setenv("GH_GATE_KEY", "")
+	if _, err := readKey(""); err == nil {
+		t.Error("missing key accepted")
+	}
+}
+
+func TestGitAuth(t *testing.T) {
+	c := &cli{url: "https://gate.example/team=dev", key: "k"}
+	args, env := c.gitAuth("https://gate.example/team=dev/r/1/o/r.git")
+	sec := "http.https://gate.example/team=dev/r/1/o/r.git"
+	want := []string{
+		"--config-env=" + sec + ".extraHeader=GH_GATE_GIT_EMPTY",
+		"--config-env=" + sec + ".extraHeader=GH_GATE_GIT_AUTH",
+		"--config-env=" + sec + ".followRedirects=GH_GATE_GIT_FALSE",
+	}
+	wantEnv := []string{"GH_GATE_GIT_EMPTY=", "GH_GATE_GIT_AUTH=Authorization: Bearer k", "GH_GATE_GIT_FALSE=false"}
+	if !reflect.DeepEqual(args, want) || !reflect.DeepEqual(env, wantEnv) {
+		t.Fatalf("got %q %q", args, env)
+	}
+	// Git accepts the options for a URL containing "=".
+	cmd := exec.Command("git", append(args, "config", "--get-urlmatch", "http.extraHeader", "https://gate.example/team=dev/r/1/o/r.git/info/refs")...)
+	cmd.Env = append(os.Environ(), env...)
+	out, err := cmd.Output()
+	if err != nil || strings.TrimSpace(string(out)) != "Authorization: Bearer k" {
+		t.Fatalf("git config: %v %q", err, out)
 	}
 }

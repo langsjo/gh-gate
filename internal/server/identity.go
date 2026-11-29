@@ -19,12 +19,11 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-// identity is the trusted requester: a tailnet node when the Tailscale
-// integration is enabled, otherwise the caller IP.
+// identity is the trusted requester: an API key.
 type identity struct {
-	ID    string // stable: "node:<StableID>" or "ip:<addr>"
-	Label string
-	IP    string
+	ID    string // "key:<id>"
+	Label string // the key's name
+	IP    string // network origin, for information
 }
 
 // ParsePrefixes parses addresses and CIDR prefixes.
@@ -90,20 +89,29 @@ func callerIP(r *http.Request, proxies []netip.Prefix) (netip.Addr, error) {
 	return hops[0], nil
 }
 
+// identify authenticates an agent API call by its API key, which is the
+// requester identity. The caller's network address, with its tailnet node
+// when the Tailscale integration is enabled, is recorded for information.
 func (s *Server) identify(r *http.Request) (identity, error) {
 	ip, err := callerIP(r, s.cfg.TrustedProxies)
 	if err != nil {
+		return identity{}, errf(403, "%v", err)
+	}
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || token == "" {
+		return identity{}, errf(401, "an API key is required; create one on the gate's API keys page")
+	}
+	k, err := s.keyByToken(r.Context(), token)
+	if err != nil {
 		return identity{}, err
 	}
-	if s.whois == nil {
-		return identity{ID: "ip:" + ip.String(), Label: ip.String(), IP: ip.String()}, nil
+	where := ip.String()
+	if s.whois != nil {
+		if node, err := s.whois(r.Context(), ip); err == nil {
+			where += " (" + node.Label + ")"
+		}
 	}
-	id, err := s.whois(r.Context(), ip)
-	if err != nil {
-		return identity{}, fmt.Errorf("tailnet identity of %s: %w", ip, err)
-	}
-	id.IP = ip.String()
-	return id, nil
+	return identity{ID: k.requesterID(), Label: k.Name, IP: where}, nil
 }
 
 // tailscaleWhoIs queries tailscaled's LocalAPI over its unix socket.
@@ -163,6 +171,7 @@ type limiter struct {
 	n      int
 	window time.Duration
 	hits   map[string][]time.Time
+	swept  time.Time
 }
 
 func newLimiter(n int, window time.Duration) *limiter {
@@ -173,6 +182,14 @@ func (l *limiter) allow(key string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	cut := now.Add(-l.window)
+	if len(l.hits) > 1024 && now.Sub(l.swept) >= l.window {
+		l.swept = now
+		for k, h := range l.hits {
+			if len(h) == 0 || h[len(h)-1].Before(cut) {
+				delete(l.hits, k)
+			}
+		}
+	}
 	h := l.hits[key]
 	for len(h) > 0 && h[0].Before(cut) {
 		h = h[1:]

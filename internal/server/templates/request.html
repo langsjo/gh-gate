@@ -39,6 +39,8 @@
 </div>
 {{end}}
 
+{{if .KeyInactive}}<div class="banner-stack"><div class="banner">The requester's API key is revoked or predates API keys</div></div>{{end}}
+
 <div class="trust-grid">
 <section class="trust-card verified">
 <h3 class="trust-title">Requester (verified by the gate)</h3>
@@ -229,6 +231,7 @@
 <h2>Decision</h2>
 {{if eq $r.Kind "grant"}}{{with $.Grant}}
 <div class="decision-grid">
+{{if not $.KeyInactive}}
 <form method="post" action="/requests/{{$r.ID}}/approve" class="decision-card approve-card">
 <input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
 <input type="hidden" name="hash" value="{{$r.ContentHash}}">
@@ -261,6 +264,7 @@
 </div>
 <div class="decision-actions"><button class="btn-approve">Approve grant</button></div>
 </form>
+{{end}}
 
 <form method="post" action="/requests/{{$r.ID}}/deny" class="decision-card deny-card">
 <input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
