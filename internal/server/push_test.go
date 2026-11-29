@@ -56,11 +56,10 @@ func TestPushApprove(t *testing.T) {
 
 func TestPushWaitFlagAndLargePack(t *testing.T) {
 	e := newEnv(t)
-	// Over git's default 1 MiB post buffer, so the pack is sent chunked.
+	// Incompressible and over git's default 1 MiB http.postBuffer, so the
+	// pack is sent with chunked transfer encoding.
 	big := make([]byte, 3<<20)
-	for i := range big {
-		big[i] = byte(i*7919 + i/13)
-	}
+	rand.Read(big)
 	os.WriteFile(filepath.Join(e.work, "big.bin"), big, 0o644)
 	run(t, e.work, "git", "add", "big.bin")
 	run(t, e.work, "git", "commit", "-q", "-m", "big")
@@ -74,13 +73,7 @@ func TestPushWaitFlagAndLargePack(t *testing.T) {
 		code, out, errs = e.gate(append([]string{"push", testRepo, "HEAD:feature", "--wait"}, e.fields...)...)
 		out += errs
 	}()
-	var id int64
-	for id == 0 {
-		rows, _ := e.srv.listRequests(t.Context(), `state = ?`, api.StatePending)
-		if len(rows) == 1 {
-			id = rows[0].ID
-		}
-	}
+	id := e.awaitPending(done, func() string { return out })
 	e.approve(id)
 	<-done
 	if code != 0 || e.remoteTip("refs/heads/feature") != sha {

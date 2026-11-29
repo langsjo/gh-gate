@@ -367,4 +367,22 @@ func mustState(t *testing.T, e *env, id int64, want string) {
 	}
 }
 
-var _ = api.StateDone
+// awaitPending returns the id of the single pending request, failing if the
+// CLI running in the background (done) exits first or nothing shows up.
+func (e *env) awaitPending(done <-chan struct{}, output func() string) int64 {
+	e.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		rows, _ := e.srv.listRequests(context.Background(), `state = ?`, api.StatePending)
+		if len(rows) == 1 {
+			return rows[0].ID
+		}
+		select {
+		case <-done:
+			e.t.Fatalf("command exited without a pending request:\n%s", output())
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	e.t.Fatal("no pending request")
+	return 0
+}

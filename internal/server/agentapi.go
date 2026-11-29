@@ -767,9 +767,44 @@ func (s *Server) handleGit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "only git-receive-pack is served", 403)
 		return
 	}
+	s.serveReceivePack(w, r, req)
+	if isPost {
+		if err := s.finalizePush(context.WithoutCancel(r.Context()), id); err != nil {
+			s.log.Printf("finalize #%d: %v", id, err)
+		}
+	}
+}
+
+// serveReceivePack runs git http-backend for a reservation's receive
+// repository under the request lock.
+func (s *Server) serveReceivePack(w http.ResponseWriter, r *http.Request, req *request) {
+	id := req.ID
 	l := lockFor(&s.reqLocks, id)
 	l.Lock()
-	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxPackBytes)
+	defer l.Unlock()
+	if r.Method == "POST" {
+		// net/http/cgi refuses chunked bodies, which git sends for packs over
+		// http.postBuffer, so the body is spooled and passed with a length.
+		spool, err := os.CreateTemp(s.cfg.StateDir, "upload-*")
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		defer os.Remove(spool.Name())
+		defer spool.Close()
+		n, err := io.Copy(spool, http.MaxBytesReader(w, r.Body, s.cfg.MaxPackBytes))
+		if err != nil {
+			http.Error(w, fmt.Sprintf("upload failed or exceeds %d bytes: %v", s.cfg.MaxPackBytes, err), http.StatusRequestEntityTooLarge)
+			return
+		}
+		if _, err := spool.Seek(0, io.SeekStart); err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		r = r.Clone(r.Context())
+		r.Body, r.ContentLength, r.TransferEncoding = spool, n, nil
+		r.Header.Del("Transfer-Encoding")
+	}
 	dir := s.receiveDir(id)
 	h := &cgi.Handler{
 		Path: s.cfg.Git,
@@ -786,10 +821,4 @@ func (s *Server) handleGit(w http.ResponseWriter, r *http.Request) {
 		Logger:     s.log,
 	}
 	h.ServeHTTP(w, r)
-	l.Unlock()
-	if isPost {
-		if err := s.finalizePush(context.WithoutCancel(r.Context()), id); err != nil {
-			s.log.Printf("finalize #%d: %v", id, err)
-		}
-	}
 }

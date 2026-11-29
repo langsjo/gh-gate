@@ -162,13 +162,7 @@ func TestAgentGrantRequestEdited(t *testing.T) {
 		code, out, errs = e.gate(append([]string{"grant", "push", testRepo + ":topic", "--for", "4h", "--allow-force", "--allow-workflows", "--wait"}, e.fields...)...)
 		out += errs
 	}()
-	var id int64
-	for id == 0 {
-		rows, _ := e.srv.listRequests(t.Context(), `state = ?`, api.StatePending)
-		if len(rows) == 1 {
-			id = rows[0].ID
-		}
-	}
+	id := e.awaitPending(done, func() string { return out })
 	page := e.page(id)
 	if !strings.Contains(page, "Proposed: fast-forward pushes to refs/heads/topic in owner/repo, force pushes allowed, .github/workflows/ changes allowed, for 4h0m0s") {
 		t.Fatalf("proposed terms missing:\n%s", page)
