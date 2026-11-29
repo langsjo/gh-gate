@@ -327,7 +327,10 @@ func (s *Server) analyzePush(ctx context.Context, id, repoID int64, ref, old, ne
 	// validated again; it is what approval and grants act on.
 	tagObject := ""
 	if p.Tag && newOID != p.Peeled {
-		if out, err := cache(strings.NewReader(newOID+"\n"), "cat-file", "--batch-check"); err == nil && strings.Contains(string(out), "missing") {
+		// Only a tag object the cache confirms is already on GitHub skips the
+		// tagger check.
+		out, err := cache(strings.NewReader(newOID+"\n"), "cat-file", "--batch-check")
+		if err != nil || strings.Contains(string(out), "missing") {
 			tagObject = newOID
 		}
 	}

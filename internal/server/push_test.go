@@ -617,3 +617,12 @@ func TestFinalizeRevalidatesIdentity(t *testing.T) {
 		t.Fatalf("analyze after upstream rewrite: %v", err)
 	}
 }
+
+func TestPaddedCommitIdentity(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.CommitName, c.CommitEmail = " "+testName+" ", " "+testEmail+"\n" })
+	commit(t, e.work, testName, testEmail, "p.txt", "p\n", "padded config")
+	id := e.submit("push", testRepo, "HEAD:topic")
+	if r := e.request(id); r.State != api.StatePending {
+		t.Fatalf("state %s: %s", r.State, r.Result.Error)
+	}
+}

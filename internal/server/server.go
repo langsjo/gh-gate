@@ -138,6 +138,8 @@ func New(cfg Config, logger *log.Logger) (*Server, error) {
 		return nil, fmt.Errorf("git: %w", err)
 	}
 	cfg.Git = git
+	// The hook reads these back from git config, which trims them.
+	cfg.CommitName, cfg.CommitEmail = strings.TrimSpace(cfg.CommitName), strings.TrimSpace(cfg.CommitEmail)
 	if cfg.CommitName == "" || cfg.CommitEmail == "" {
 		return nil, errors.New("commit identity (name and email) is required")
 	}

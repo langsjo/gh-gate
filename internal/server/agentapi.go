@@ -601,9 +601,13 @@ func (s *Server) finalizePush(ctx context.Context, id int64) error {
 	pinned, err := s.analyzePush(ctx, id, r.RepoID, r.Payload.Ref, cfg("old"), newOID, cfg("default"))
 	var ie *identityError
 	if errors.As(err, &ie) {
-		if _, err := s.db.ExecContext(ctx, `UPDATE requests SET state = ?, result = ?, finished_at = ? WHERE id = ? AND state = ?`,
-			api.StateFailed, mustJSON(Result{Error: ie.Error()}), s.now().Unix(), id, api.StateReserved); err != nil {
+		res, err := s.db.ExecContext(ctx, `UPDATE requests SET state = ?, result = ?, finished_at = ? WHERE id = ? AND state = ? AND expires_at > ?`,
+			api.StateFailed, mustJSON(Result{Error: ie.Error()}), s.now().Unix(), id, api.StateReserved, s.now().Unix())
+		if err != nil {
 			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil
 		}
 		s.logEvent(ctx, s.db, id, 0, api.StateFailed, ie.Error())
 		s.notifyChange()
@@ -815,9 +819,12 @@ func (s *Server) serveReceivePack(w http.ResponseWriter, r *http.Request, req *r
 			http.Error(w, err.Error(), 500)
 			return
 		}
-		// Unlinked at once so a crash cannot leave it behind.
-		os.Remove(spool.Name())
 		defer spool.Close()
+		// Unlinked at once so a crash cannot leave it behind.
+		if err := os.Remove(spool.Name()); err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
 		n, err := io.Copy(spool, http.MaxBytesReader(w, r.Body, s.cfg.MaxPackBytes))
 		if err != nil {
 			http.Error(w, fmt.Sprintf("upload failed or exceeds %d bytes: %v", s.cfg.MaxPackBytes, err), http.StatusRequestEntityTooLarge)
