@@ -43,7 +43,7 @@
           # The package build runs the Go tests.
           go-tests = self.packages.${pkgs.system}.gh-gate;
         }
-        // nixpkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+        // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           vm = pkgs.testers.runNixOSTest (import ./nix/vm-test.nix self);
         }
       );
