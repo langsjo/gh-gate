@@ -227,6 +227,10 @@ func incomingCommits(recv, cache gitFn, tip string) ([]string, error) {
 	return lines(out), nil
 }
 
+// maxTagBytes bounds annotated tag objects that are checked and pushed;
+// their content is read whole.
+const maxTagBytes = 1 << 20
+
 type identityProblem struct {
 	Object string
 	What   string
@@ -258,23 +262,54 @@ func checkIdentity(recv gitFn, commits []string, tagObject, name, email string) 
 		}
 	}
 	if tagObject != "" {
+		size, err := recv(nil, "cat-file", "-s", tagObject)
+		if err != nil {
+			return nil, err
+		}
+		if n, err := strconv.ParseInt(strings.TrimSpace(string(size)), 10, 64); err != nil || n > maxTagBytes {
+			return append(problems, identityProblem{tagObject, "tag object", fmt.Sprintf("%s bytes (at most %d)", strings.TrimSpace(string(size)), maxTagBytes)}), nil
+		}
 		out, err := recv(nil, "cat-file", "tag", tagObject)
 		if err != nil {
 			return nil, err
 		}
-		got := "(none)"
+		// Readers disagree on which of repeated headers counts, so each is
+		// accepted once. A tag of a tag would carry inner tag objects whose
+		// taggers are not checked here, so the tag must name a commit, and
+		// the named object is checked rather than the type header alone.
+		var taggers, types, objects []string
 		for _, l := range strings.Split(string(out), "\n") {
 			if l == "" {
 				break
 			}
 			if rest, ok := strings.CutPrefix(l, "tagger "); ok {
 				if i := strings.LastIndex(rest, ">"); i >= 0 {
-					got = rest[:i+1]
+					rest = rest[:i+1]
 				}
+				taggers = append(taggers, rest)
+			}
+			if rest, ok := strings.CutPrefix(l, "type "); ok {
+				types = append(types, rest)
+			}
+			if rest, ok := strings.CutPrefix(l, "object "); ok {
+				objects = append(objects, rest)
 			}
 		}
-		if got != want {
-			problems = append(problems, identityProblem{tagObject, "tagger", got})
+		target := ""
+		if len(objects) == 1 {
+			if t, err := recv(nil, "cat-file", "-t", objects[0]); err == nil {
+				target = strings.TrimSpace(string(t))
+			}
+		}
+		switch {
+		case len(types) != 1 || types[0] != "commit" || len(objects) != 1 || target != "commit":
+			problems = append(problems, identityProblem{tagObject, "tagged object", fmt.Sprintf("type headers %q naming a %s (must be one commit)", types, firstNonEmpty(target, "missing object"))})
+		case len(taggers) == 0:
+			problems = append(problems, identityProblem{tagObject, "tagger", "(none)"})
+		case len(taggers) > 1:
+			problems = append(problems, identityProblem{tagObject, "tagger", fmt.Sprintf("given %d times", len(taggers))})
+		case taggers[0] != want:
+			problems = append(problems, identityProblem{tagObject, "tagger", taggers[0]})
 		}
 	}
 	return problems, nil
@@ -283,7 +318,9 @@ func checkIdentity(recv gitFn, commits []string, tagObject, name, email string) 
 // workflowPathspec limits diffs to the workflow directory. It is literal, and
 // diffs using it pass --no-renames so a move out of the directory still shows
 // its deleted side; any output then means the directory is touched.
-const workflowPathspec = ":(literal).github/workflows/"
+// Without a trailing slash it also matches a file or symlink named
+// .github/workflows.
+const workflowPathspec = ":(literal).github/workflows"
 
 type identityError struct{ problems []identityProblem }
 
@@ -451,6 +488,24 @@ func (s *Server) showCommits(ctx context.Context, id int64, commits []string, pa
 		args = append(args, "--patch")
 	}
 	out, err := s.git(ctx, s.receiveDir(id), nil, nil, append(args, commits...)...)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	return string(out)
+}
+
+// tagObject returns the raw content of an annotated tag: its name, tagger
+// and message.
+func (s *Server) tagObject(ctx context.Context, id int64, oid string) string {
+	dir := s.receiveDir(id)
+	size, err := s.git(ctx, dir, nil, nil, "cat-file", "-s", oid)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	if n, err := strconv.ParseInt(strings.TrimSpace(string(size)), 10, 64); err != nil || n > maxPreview {
+		return fmt.Sprintf("[tag object of %s bytes, too large to show]", strings.TrimSpace(string(size)))
+	}
+	out, err := s.git(ctx, dir, nil, nil, "cat-file", "tag", oid)
 	if err != nil {
 		return "error: " + err.Error()
 	}

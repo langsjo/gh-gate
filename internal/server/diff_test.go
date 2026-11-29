@@ -110,3 +110,24 @@ func TestPatchLinesSkipsOversizedLine(t *testing.T) {
 		t.Fatalf("expected fallback to plain line for oversized line, got class=%q htmlLen=%d", last.Class, len(last.HTML))
 	}
 }
+
+func TestPatchLinesHeaderLikeHunkLines(t *testing.T) {
+	patch := strings.Join([]string{
+		"diff --git a/q.zzz b/q.zzz",
+		"--- a/q.zzz",
+		"+++ b/q.zzz",
+		"@@ -1,2 +1,2 @@",
+		"--- drop table users",
+		"+++ added",
+		" select 1;",
+		"diff --git a/r.txt b/r.txt",
+	}, "\n")
+	lines := patchLines(patch)
+	classes := map[string]string{}
+	for _, l := range lines {
+		classes[l.Text] = strings.Fields(l.Class + " x")[0]
+	}
+	if classes["--- drop table users"] != "del" || classes["+++ added"] != "add" || classes["diff --git a/r.txt b/r.txt"] != "meta" {
+		t.Fatalf("classes %v", classes)
+	}
+}

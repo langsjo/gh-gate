@@ -356,6 +356,9 @@ func TestPushDeleteTagAndWorkflows(t *testing.T) {
 	if !strings.Contains(page, "Changes under .github/workflows/") || !strings.Contains(page, "<div class=\"banner\">Tag</div>") {
 		t.Fatal("tag/workflow banners missing")
 	}
+	if !strings.Contains(page, "signed-ish") {
+		t.Fatal("tag message not shown")
+	}
 	e.approve(id)
 	if code, out := e.wait(id); code != 0 {
 		t.Fatalf("tag: %d %s", code, out)
@@ -518,6 +521,18 @@ func TestReceiveRepoAppearsConfigured(t *testing.T) {
 
 func TestWorkflowDetection(t *testing.T) {
 	e := newEnv(t)
+	// A symlink in place of the workflow directory.
+	os.MkdirAll(filepath.Join(e.work, ".github"), 0o755)
+	if err := os.Symlink("../docs", filepath.Join(e.work, ".github", "workflows")); err != nil {
+		t.Fatal(err)
+	}
+	run(t, e.work, "git", "add", ".github/workflows")
+	run(t, e.work, "git", "commit", "-q", "-m", "link workflows")
+	if id := e.submit("push", testRepo, "HEAD:link"); !e.request(id).Pinned.Workflows {
+		t.Error(".github/workflows symlink not flagged")
+	}
+	run(t, e.work, "git", "reset", "-q", "--hard", "origin/main")
+
 	// A name git quotes in its output.
 	commit(t, e.work, testName, testEmail, ".github/workflows/we\"ird.yml", "on: push\n", "quoted workflow")
 	id := e.submit("push", testRepo, "HEAD:topic")
@@ -624,5 +639,102 @@ func TestPaddedCommitIdentity(t *testing.T) {
 	id := e.submit("push", testRepo, "HEAD:topic")
 	if r := e.request(id); r.State != api.StatePending {
 		t.Fatalf("state %s: %s", r.State, r.Result.Error)
+	}
+}
+
+func TestParseUpdates(t *testing.T) {
+	z := strings.Repeat("0", 40)
+	a := strings.Repeat("a", 40)
+	got, err := parseUpdates(strings.NewReader(z + " " + a + " refs/gh-gate/1\n"))
+	if err != nil || len(got) != 1 || got[0][2] != "refs/gh-gate/1" {
+		t.Fatalf("valid input: %v %v", got, err)
+	}
+	// A ref name with non-ASCII whitespace is one field, and a line that
+	// does not split into three fields is refused rather than skipped.
+	got, err = parseUpdates(strings.NewReader(z + " " + a + " refs/heads/a\u00a0b\n"))
+	if err != nil || len(got) != 1 || got[0][2] != "refs/heads/a\u00a0b" {
+		t.Fatalf("non-ASCII whitespace: %v %v", got, err)
+	}
+	for _, in := range []string{z + " " + a + "\n", z + "  " + a + " refs/x\n", "\n"} {
+		if _, err := parseUpdates(strings.NewReader(in)); err == nil {
+			t.Errorf("malformed %q accepted", in)
+		}
+	}
+}
+
+func TestCraftedTagIdentity(t *testing.T) {
+	e := newEnv(t)
+	head := run(t, e.work, "git", "rev-parse", "HEAD")
+	// extra holds headers after the tagger lines.
+	var extra string
+	mktag := func(name, target, typ string, taggers ...string) {
+		t.Helper()
+		var b strings.Builder
+		fmt.Fprintf(&b, "object %s\ntype %s\ntag %s\n", target, typ, name)
+		for _, who := range taggers {
+			fmt.Fprintf(&b, "tagger %s 1700000000 +0000\n", who)
+		}
+		b.WriteString(extra)
+		b.WriteString("\nmessage\n")
+		cmd := exec.Command("git", "hash-object", "-t", "tag", "-w", "--stdin")
+		cmd.Dir = e.work
+		cmd.Stdin = strings.NewReader(b.String())
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("hash-object: %v", err)
+		}
+		run(t, e.work, "git", "update-ref", "refs/tags/"+name, strings.TrimSpace(string(out)))
+	}
+	owner := testName + " <" + testEmail + ">"
+
+	// Readers take the first of several tagger headers; the check must not
+	// accept a later matching one.
+	mktag("dup", head, "commit", "Evil <evil@example.com>", owner)
+	code, _, errs := e.gate(append([]string{"push", testRepo, "dup:dup"}, e.fields...)...)
+	if code != cliRefused || !strings.Contains(errs, "given 2 times") {
+		t.Fatalf("duplicate tagger: %d %s", code, errs)
+	}
+
+	// A tag of a tag would publish an unchecked inner tag object.
+	mktag("inner", head, "commit", "Evil <evil@example.com>")
+	inner := run(t, e.work, "git", "rev-parse", "refs/tags/inner")
+	mktag("outer", inner, "tag", owner)
+	code, _, errs = e.gate(append([]string{"push", testRepo, "outer:outer"}, e.fields...)...)
+	if code != cliRefused || !strings.Contains(errs, "must be one commit") {
+		t.Fatalf("nested tag: %d %s", code, errs)
+	}
+	// Tag objects are read whole, so their size is bounded.
+	msg := filepath.Join(t.TempDir(), "msg")
+	os.WriteFile(msg, []byte(strings.Repeat("x\n", maxTagBytes/2+1)), 0o644)
+	run(t, e.work, "git", "tag", "-a", "-F", msg, "huge")
+	code, _, errs = e.gate(append([]string{"push", testRepo, "huge:huge"}, e.fields...)...)
+	if code != cliRefused || !strings.Contains(errs, "at most") {
+		t.Fatalf("huge tag: %d %s", code, errs)
+	}
+	// A trailing type header does not hide the tagged tag.
+	extra = "type commit\n"
+	mktag("trailing", inner, "tag", owner)
+	code, _, errs = e.gate(append([]string{"push", testRepo, "trailing:trailing"}, e.fields...)...)
+	if code != cliRefused || !strings.Contains(errs, "must be one commit") {
+		t.Fatalf("trailing type header: %d %s", code, errs)
+	}
+}
+
+func TestFinalizeFailureIsTerminal(t *testing.T) {
+	e := newEnv(t)
+	commit(t, e.work, testName, testEmail, "f.txt", "f\n", "finalize")
+	id := e.submit("push", testRepo, "HEAD:topic")
+	// Put the upload back into the reserved state and make analysis fail.
+	if _, err := e.srv.db.Exec(`UPDATE requests SET state = ? WHERE id = ?`, api.StateReserved, id); err != nil {
+		t.Fatal(err)
+	}
+	os.RemoveAll(e.srv.cacheDir(e.request(id).RepoID))
+	if err := e.srv.finalizePush(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	mustState(t, e, id, api.StateFailed)
+	code, out := e.wait(id)
+	if code == 0 || !strings.Contains(out, fmt.Sprintf("request #%d failed: analyze push", id)) || strings.Contains(out, "approved") {
+		t.Fatalf("wait: %d %s", code, out)
 	}
 }

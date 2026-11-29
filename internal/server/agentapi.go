@@ -34,6 +34,14 @@ func (s *Server) APIHandler() http.Handler {
 		r.Header.Del("Cookie")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
+		// Requesters are identified by network address, so a web page in a
+		// browser that can reach this listener would act as that requester.
+		// Browsers send Origin on every POST and Sec-Fetch-Site on requests
+		// they initiate; the CLI and git send neither.
+		if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
+			writeJSON(w, http.StatusForbidden, api.Error{Error: "browser requests are not accepted"})
+			return
+		}
 		mux.ServeHTTP(w, r)
 	})
 }
@@ -95,11 +103,25 @@ func validRef(ref string) bool {
 	return true
 }
 
+// validRepo reports whether name is owner/name. Names are placed in GitHub
+// API paths, so "." and ".." are refused.
+func validRepo(name string) bool {
+	return reRepo.MatchString(name) && !strings.HasSuffix(name, "/.") && !strings.HasSuffix(name, "/..")
+}
+
+// validBranch reports whether name is a valid branch name. Branch names are
+// placed in GitHub API paths, so this also rules out "." and ".." segments.
+func validBranch(name string) bool { return validRef("refs/heads/" + name) }
+
 var imageTypes = map[string]string{
 	".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
 	".webp": "image/webp", ".svg": "image/svg+xml",
 }
 var videoTypes = map[string]string{".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm"}
+
+// maxGrantSeconds bounds grant durations well below the range where
+// time.Duration arithmetic on them overflows.
+const maxGrantSeconds = 10 * 366 * 24 * 60 * 60
 
 const (
 	maxAttachments = 50
@@ -225,7 +247,7 @@ func (s *Server) create(ctx context.Context, who identity, cr *api.CreateRequest
 	if strings.TrimSpace(f.Thread) == "" || strings.TrimSpace(f.Project) == "" || strings.TrimSpace(f.Why) == "" || strings.TrimSpace(f.Model) == "" {
 		return nil, errf(400, "thread, project, why and model are all required")
 	}
-	if !reRepo.MatchString(cr.Repo) {
+	if !validRepo(cr.Repo) {
 		return nil, errf(400, "repository must be owner/name")
 	}
 	var n int
@@ -322,19 +344,25 @@ func (s *Server) create(ctx context.Context, who identity, cr *api.CreateRequest
 		if p.Number != 0 || p.State != nil || p.Method != "" || p.Ref != "" || p.Grant != nil {
 			return nil, errf(400, "unexpected fields for pr create")
 		}
+		if !validBranch(*p.Base) {
+			return nil, errf(400, "invalid base branch %q", *p.Base)
+		}
 		base, err := s.gh.branchSHA(ctx, repo.ID, *p.Base)
 		if err != nil {
 			return nil, errf(400, "base branch %s: %v", *p.Base, err)
 		}
 		req.Pinned.BaseRef, req.Pinned.BaseSHA = *p.Base, base
 		if owner, branch, fork := strings.Cut(p.Head, ":"); fork {
-			if !reForkOwner.MatchString(owner) || branch == "" {
+			if !reForkOwner.MatchString(owner) || !validBranch(branch) {
 				return nil, errf(400, "head must be branch or fork-owner:branch")
 			}
 			if fr, err := s.gh.repoByName(ctx, owner+"/"+strings.SplitN(cr.Repo, "/", 2)[1]); err == nil {
 				req.Pinned.HeadSHA, _ = s.gh.branchSHA(ctx, fr.ID, branch)
 			}
 		} else {
+			if !validBranch(p.Head) {
+				return nil, errf(400, "invalid head branch %q", p.Head)
+			}
 			head, err := s.gh.branchSHA(ctx, repo.ID, p.Head)
 			if err != nil {
 				return nil, errf(400, "head branch %s: %v", p.Head, err)
@@ -350,6 +378,9 @@ func (s *Server) create(ctx context.Context, who identity, cr *api.CreateRequest
 		case api.KindPREdit:
 			if p.Title == nil && p.Body == nil && p.Base == nil && p.State == nil {
 				return nil, errf(400, "nothing to edit")
+			}
+			if p.Base != nil && !validBranch(*p.Base) {
+				return nil, errf(400, "invalid base branch %q", *p.Base)
 			}
 			if p.State != nil && *p.State != "open" && *p.State != "closed" {
 				return nil, errf(400, "state must be open or closed")
@@ -507,8 +538,8 @@ func validateTerms(g *api.GrantTerms) error {
 	if g.Kind != api.GrantPush && (g.AllowForce || g.AllowDelete || g.AllowWorkflows) {
 		return errf(400, "force, delete and workflow opt-ins apply to push grants only")
 	}
-	if g.DurationSeconds <= 0 {
-		return errf(400, "grant duration must be positive")
+	if g.DurationSeconds <= 0 || g.DurationSeconds > maxGrantSeconds {
+		return errf(400, "grant duration must be positive and at most %s", time.Duration(maxGrantSeconds)*time.Second)
 	}
 	return nil
 }
@@ -599,22 +630,26 @@ func (s *Server) finalizePush(ctx context.Context, id int64) error {
 		return strings.TrimSpace(string(out))
 	}
 	pinned, err := s.analyzePush(ctx, id, r.RepoID, r.Payload.Ref, cfg("old"), newOID, cfg("default"))
-	var ie *identityError
-	if errors.As(err, &ie) {
+	if err != nil {
+		// The upload is final, so a push that cannot be analyzed fails rather
+		// than staying reserved, where a later restart would finalize it.
+		msg := err.Error()
+		var ie *identityError
+		if !errors.As(err, &ie) {
+			s.log.Printf("analyze push #%d: %v", id, err)
+			msg = "analyze push: " + msg
+		}
 		res, err := s.db.ExecContext(ctx, `UPDATE requests SET state = ?, result = ?, finished_at = ? WHERE id = ? AND state = ? AND expires_at > ?`,
-			api.StateFailed, mustJSON(Result{Error: ie.Error()}), s.now().Unix(), id, api.StateReserved, s.now().Unix())
+			api.StateFailed, mustJSON(Result{Error: msg}), s.now().Unix(), id, api.StateReserved, s.now().Unix())
 		if err != nil {
 			return err
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			return nil
 		}
-		s.logEvent(ctx, s.db, id, 0, api.StateFailed, ie.Error())
+		s.logEvent(ctx, s.db, id, 0, api.StateFailed, msg)
 		s.notifyChange()
 		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("analyze push: %w", err)
 	}
 	r.Pinned = pinned
 	r.State = api.StatePending

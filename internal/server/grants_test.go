@@ -215,3 +215,15 @@ func TestGrantClaimLostCreatesNoGrant(t *testing.T) {
 		t.Fatal("grant created without a claim")
 	}
 }
+
+func TestGrantDurationBounded(t *testing.T) {
+	g := &api.GrantTerms{Kind: api.GrantPRCreate, Repo: testRepo, DurationSeconds: 18446747674}
+	if err := validateTerms(g); err == nil || !strings.Contains(err.Error(), "at most") {
+		t.Fatalf("oversized duration: %v", err)
+	}
+	for _, v := range []string{"100000000000d", "1000000h", "-213503d", "0d"} {
+		if _, err := parseDurationField(v); err == nil {
+			t.Errorf("duration %q accepted", v)
+		}
+	}
+}

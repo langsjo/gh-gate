@@ -34,6 +34,12 @@ func patchLines(s string) []diffLine {
 	var out []diffLine
 	var lexer chroma.Lexer
 	inHunk := false
+	// Remaining old and new line counts of the current hunk, from its
+	// header. Counting keeps a deleted "-- x" or added "++ x" line, which
+	// reads like a file header, inside the hunk. counted is false when the
+	// header has no counts, such as a combined diff's "@@@".
+	var oldLeft, newLeft int
+	counted := false
 	var hunk []string
 
 	flush := func() {
@@ -45,7 +51,23 @@ func patchLines(s string) []diffLine {
 	}
 
 	for _, l := range raw {
-		if inHunk && isHunkLine(l) {
+		if inHunk && counted && (oldLeft > 0 || newLeft > 0) {
+			switch {
+			case l == "" || l[0] == ' ':
+				oldLeft, newLeft = oldLeft-1, newLeft-1
+				hunk = append(hunk, l)
+				continue
+			case l[0] == '-' && oldLeft > 0:
+				oldLeft--
+				hunk = append(hunk, l)
+				continue
+			case l[0] == '+' && newLeft > 0:
+				newLeft--
+				hunk = append(hunk, l)
+				continue
+			}
+		}
+		if inHunk && !counted && isHunkLine(l) {
 			hunk = append(hunk, l)
 			continue
 		}
@@ -80,6 +102,7 @@ func patchLines(s string) []diffLine {
 			out = append(out, diffLine{Class: "meta", Text: l})
 		case strings.HasPrefix(l, "@@"):
 			inHunk = true
+			oldLeft, newLeft, counted = hunkCounts(l)
 			out = append(out, diffLine{Class: "hunk", Text: l})
 		default:
 			out = append(out, diffLine{Text: l})
@@ -90,6 +113,25 @@ func patchLines(s string) []diffLine {
 		out = append(out, diffLine{Class: "meta", Text: "[output truncated]"})
 	}
 	return out
+}
+
+// hunkCounts parses the line counts of a "@@ -a[,b] +c[,d] @@" header.
+func hunkCounts(header string) (oldN, newN int, ok bool) {
+	f := strings.Fields(header)
+	if len(f) < 4 || f[0] != "@@" || f[3] != "@@" || !strings.HasPrefix(f[1], "-") || !strings.HasPrefix(f[2], "+") {
+		return 0, 0, false
+	}
+	count := func(r string) (int, bool) {
+		_, n, found := strings.Cut(r[1:], ",")
+		if !found {
+			return 1, true
+		}
+		v, err := strconv.Atoi(n)
+		return v, err == nil && v >= 0
+	}
+	oldN, ok1 := count(f[1])
+	newN, ok2 := count(f[2])
+	return oldN, newN, ok1 && ok2
 }
 
 func isHunkLine(l string) bool {

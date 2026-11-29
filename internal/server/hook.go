@@ -44,6 +44,26 @@ func withAlternate(env []string, dir string) []string {
 	return append(out, key+value)
 }
 
+// parseUpdates reads pre-receive input: one "<old> <new> <ref>" line per
+// update, separated by single ASCII spaces. Ref names may contain other
+// whitespace, so any line that does not split into exactly three fields is
+// an error rather than skipped.
+func parseUpdates(stdin io.Reader) ([][]string, error) {
+	var updates [][]string
+	sc := bufio.NewScanner(stdin)
+	for sc.Scan() {
+		f := strings.SplitN(sc.Text(), " ", 3)
+		if len(f) != 3 || f[0] == "" || f[1] == "" || f[2] == "" {
+			return nil, fmt.Errorf("malformed update line %q", sc.Text())
+		}
+		updates = append(updates, f)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("read updates: %w", err)
+	}
+	return updates, nil
+}
+
 // IsHook reports whether the process was started as a git hook.
 func IsHook(argv0 string) bool { return filepath.Base(argv0) == "pre-receive" }
 
@@ -76,12 +96,9 @@ func RunPreReceive(stdin io.Reader, stderr io.Writer) int {
 		return runGit(ctx, "git", gitEnv(nil), in, append([]string{"--git-dir", cacheDir}, args...)...)
 	}
 
-	var updates [][]string
-	sc := bufio.NewScanner(stdin)
-	for sc.Scan() {
-		if f := strings.Fields(sc.Text()); len(f) == 3 {
-			updates = append(updates, f)
-		}
+	updates, err := parseUpdates(stdin)
+	if err != nil {
+		return refuse("%v", err)
 	}
 	reserved := "refs/gh-gate/" + id
 	if len(updates) != 1 {

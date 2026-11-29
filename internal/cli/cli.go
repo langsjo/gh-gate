@@ -438,11 +438,11 @@ func (c *cli) describe(r *api.Request) {
 		}
 		fmt.Fprintf(out, "\nTo revise, submit a new request with --revises %d.\n", r.ID)
 	case api.StateFailed:
-		fmt.Fprintf(out, "request #%d approved", r.ID)
 		if r.ApprovedBy != "" {
-			fmt.Fprintf(out, " by %s", r.ApprovedBy)
+			fmt.Fprintf(out, "request #%d approved by %s but failed: %s\n", r.ID, r.ApprovedBy, r.Error)
+		} else {
+			fmt.Fprintf(out, "request #%d failed: %s\n", r.ID, r.Error)
 		}
-		fmt.Fprintf(out, " but failed: %s\n", r.Error)
 	case api.StateUnknown:
 		fmt.Fprintf(out, "request #%d outcome unknown: %s\n", r.ID, r.Error)
 	default:

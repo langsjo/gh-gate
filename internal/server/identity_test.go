@@ -205,3 +205,24 @@ func TestTokenExpiryBanner(t *testing.T) {
 		t.Fatal("token banner missing")
 	}
 }
+
+func TestAgentAPIRefusesBrowserRequests(t *testing.T) {
+	e := newEnv(t)
+	body := `{"kind":"issue-create","repo":"owner/repo","fields":{"thread":"t","project":"p","why":"w","model":"m"},"payload":{"title":"x"}}`
+	for _, h := range [][2]string{{"Origin", "https://evil.example"}, {"Origin", "null"}, {"Sec-Fetch-Site", "cross-site"}} {
+		req, _ := http.NewRequest("POST", e.api.URL+"/api/requests", strings.NewReader(body))
+		req.Header.Set("Content-Type", "text/plain")
+		req.Header.Set(h[0], h[1])
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Errorf("%s: %s: status %d", h[0], h[1], resp.StatusCode)
+		}
+	}
+	if rows, _ := e.srv.listRequests(t.Context(), `1 = 1`); len(rows) != 0 {
+		t.Fatalf("browser request stored: %d rows", len(rows))
+	}
+}

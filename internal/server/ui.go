@@ -22,7 +22,10 @@ import (
 
 	"github.com/microcosm-cc/bluemonday"
 	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
+	gmhtml "github.com/yuin/goldmark/renderer/html"
+	"github.com/yuin/goldmark/text"
 
 	"github.com/langsjo/gh-gate/internal/api"
 )
@@ -43,7 +46,9 @@ const sessionLifetime = 30 * 24 * time.Hour
 const historyPage = 100
 
 var (
-	md        = goldmark.New(goldmark.WithExtensions(extension.GFM))
+	// Raw HTML is rendered so the preview shows what GitHub shows; the
+	// sanitizer removes anything unsafe.
+	md        = goldmark.New(goldmark.WithExtensions(extension.GFM), goldmark.WithRendererOptions(gmhtml.WithUnsafe()))
 	sanitizer = bluemonday.UGCPolicy()
 )
 
@@ -94,6 +99,30 @@ func renderMarkdown(body string, reqID int64) template.HTML {
 		return template.HTML(template.HTMLEscapeString(body))
 	}
 	return template.HTML(sanitizer.SanitizeBytes(buf.Bytes()))
+}
+
+// previewIncomplete reports whether the rendered preview may differ from
+// GitHub's rendering of body: raw HTML can be removed by the sanitizer, and
+// images from other hosts are blocked by the UI's content security policy.
+func previewIncomplete(body string) bool {
+	src := []byte(body)
+	found := false
+	ast.Walk(md.Parser().Parse(text.NewReader(src)), func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch n := n.(type) {
+		case *ast.HTMLBlock, *ast.RawHTML:
+			found = true
+		case *ast.Image:
+			found = found || !strings.HasPrefix(string(n.Destination), api.AttachmentScheme)
+		}
+		if found {
+			return ast.WalkStop, nil
+		}
+		return ast.WalkContinue, nil
+	})
+	return found
 }
 
 type session struct {
@@ -227,7 +256,7 @@ func (s *Server) UIHandler() http.Handler {
 			http.Error(w, err.Error(), 400)
 			return
 		}
-		if !s.loginLimit.allow(ip.String(), s.now()) || !s.loginLimit.allow("*global*", s.now()) {
+		if !s.loginLimit.allow("*global*", s.now()) || !s.loginLimit.allow(ip.String(), s.now()) {
 			w.WriteHeader(http.StatusTooManyRequests)
 			render(w, r, "login", nil, map[string]any{"Error": "Too many login attempts; wait a minute."})
 			return
@@ -402,7 +431,7 @@ func (s *Server) UIHandler() http.Handler {
 		if err := s.db.QueryRowContext(r.Context(), `SELECT requester_label FROM requests WHERE requester_id = ? ORDER BY id DESC LIMIT 1`, requester).Scan(&label); err != nil {
 			return errf(400, "unknown requester")
 		}
-		if !reRepo.MatchString(t.Repo) {
+		if !validRepo(t.Repo) {
 			return errf(400, "repository must be owner/name")
 		}
 		repo, err := s.gh.repoByName(r.Context(), t.Repo)
@@ -503,11 +532,11 @@ func (s *Server) UIHandler() http.Handler {
 func parseDurationField(v string) (int64, error) {
 	d, err := time.ParseDuration(strings.TrimSpace(v))
 	if err != nil {
-		if days, err2 := strconv.Atoi(strings.TrimSuffix(strings.TrimSpace(v), "d")); err2 == nil && strings.HasSuffix(v, "d") {
+		if days, err2 := strconv.Atoi(strings.TrimSuffix(strings.TrimSpace(v), "d")); err2 == nil && strings.HasSuffix(strings.TrimSpace(v), "d") && days > 0 && days <= maxGrantSeconds/86400 {
 			d, err = time.Duration(days)*24*time.Hour, nil
 		}
 	}
-	if err != nil || d <= 0 {
+	if err != nil || d <= 0 || d/time.Second > maxGrantSeconds {
 		return 0, errf(400, "invalid duration %q", v)
 	}
 	return int64(d / time.Second), nil
@@ -589,6 +618,7 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 	if r.Payload.Body != nil {
 		body := renderMarkdown(*r.Payload.Body, r.ID)
 		data["Body"], data["BodyBlank"] = body, strings.TrimSpace(string(body)) == ""
+		data["BodyIncomplete"] = previewIncomplete(*r.Payload.Body)
 	}
 	var atts []attachmentView
 	for _, a := range r.Attachments {
@@ -599,6 +629,9 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 		data["Commits"] = s.showCommits(ctx, r.ID, r.Pinned.Commits, true)
 		data["Displaced"] = s.showCommits(ctx, r.ID, r.Pinned.Displaced, false)
 		data["NetDiff"] = s.netDiff(ctx, r.ID, r.Pinned.Base, r.Pinned.Peeled)
+		if r.Pinned.Tag && r.Pinned.New != r.Pinned.Peeled {
+			data["TagObject"] = s.tagObject(ctx, r.ID, r.Pinned.New)
+		}
 	}
 	if r.Revises != 0 {
 		if prev, err := s.getRequest(ctx, r.Revises); err == nil {

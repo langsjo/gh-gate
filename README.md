@@ -137,8 +137,9 @@ The module options mirror the server flags (`gh-gate-server -h`). See
 - Agents must be able to reach the agent API listener and must not be able to
   reach the UI listener. Network access to the agent API is the only access
   control on requesters; enforce it with firewall rules, VM network allowlists
-  or similar. The agent API serves no HTML and ignores cookies, which matters
-  because cookies are not port-scoped when both listeners share a hostname.
+  or similar. The agent API serves no HTML, ignores cookies (which are not
+  port-scoped when both listeners share a hostname) and refuses requests
+  carrying browser `Origin` or `Sec-Fetch-Site` headers.
 - Both listeners speak plain HTTP and are meant to sit behind a reverse proxy
   that terminates TLS. Keep `secureCookie = true` unless the UI is reached over
   plain HTTP on a trusted network.

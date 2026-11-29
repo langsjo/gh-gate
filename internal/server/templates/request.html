@@ -103,6 +103,9 @@
 {{if $r.Pinned.Base}}<div><dt>Net diff base</dt><dd class="sha">{{$r.Pinned.Base}}</dd></div>{{end}}
 </dl>
 {{if eq $r.State "reserved"}}<p class="warn">Waiting for the upload.</p>{{end}}
+{{with .TagObject}}
+<div class="raw-md"><details open><summary>Tag object, published with the tag</summary><pre>{{.}}</pre></details></div>
+{{end}}
 {{with .Displaced}}
 <details class="diff-section displaced" open>
 <summary>Displaced commits ({{len $r.Pinned.Displaced}})</summary>
@@ -193,9 +196,10 @@
 {{if .BodyBlank}}
 <p class="warn">The rendered preview is empty; review the raw Markdown below.</p>
 {{else}}
+{{if .BodyIncomplete}}<p class="warn">The body contains HTML or images from other hosts, which the preview may not show; review the raw Markdown below.</p>{{end}}
 <div class="markdown">{{.Body}}</div>
 {{end}}
-<div class="raw-md"><details{{if .BodyBlank}} open{{end}}><summary>Raw Markdown</summary><pre>{{deref $r.Payload.Body}}</pre></details></div>
+<div class="raw-md"><details{{if or .BodyBlank .BodyIncomplete}} open{{end}}><summary>Raw Markdown</summary><pre>{{deref $r.Payload.Body}}</pre></details></div>
 {{end}}
 
 {{with .Attachments}}
