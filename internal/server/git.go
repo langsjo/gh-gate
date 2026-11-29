@@ -285,6 +285,17 @@ func checkIdentity(recv gitFn, commits []string, tagObject, name, email string) 
 // its deleted side; any output then means the directory is touched.
 const workflowPathspec = ":(literal).github/workflows/"
 
+type identityError struct{ problems []identityProblem }
+
+func (e *identityError) Error() string {
+	var b strings.Builder
+	b.WriteString("pushed commits do not carry the configured identity:")
+	for _, p := range e.problems {
+		fmt.Fprintf(&b, " %s %s is %s;", p.Object, p.What, p.Got)
+	}
+	return strings.TrimSuffix(b.String(), ";")
+}
+
 func emptyTree(recv gitFn) string {
 	out, err := recv(strings.NewReader(""), "hash-object", "-t", "tree", "--stdin")
 	if err != nil {
@@ -311,6 +322,21 @@ func (s *Server) analyzePush(ctx context.Context, id, repoID int64, ref, old, ne
 	}
 	if p.Commits, err = incomingCommits(recv, cache, p.Peeled); err != nil {
 		return p, err
+	}
+	// The cache may have changed since the hook ran, so the pinned set is
+	// validated again; it is what approval and grants act on.
+	tagObject := ""
+	if p.Tag && newOID != p.Peeled {
+		if out, err := cache(strings.NewReader(newOID+"\n"), "cat-file", "--batch-check"); err == nil && strings.Contains(string(out), "missing") {
+			tagObject = newOID
+		}
+	}
+	problems, err := checkIdentity(recv, p.Commits, tagObject, s.cfg.CommitName, s.cfg.CommitEmail)
+	if err != nil {
+		return p, err
+	}
+	if len(problems) > 0 {
+		return p, &identityError{problems}
 	}
 	if old != "" {
 		out, err := recv(nil, "rev-parse", "--verify", old+"^{commit}")

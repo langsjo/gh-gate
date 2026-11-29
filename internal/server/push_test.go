@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -581,5 +582,38 @@ func TestIncomingUsesLiveCache(t *testing.T) {
 	}
 	if c := e.request(r.ID).Pinned.Commits; len(c) != 1 || c[0] != a {
 		t.Fatalf("incoming %v, want only %s", c, a)
+	}
+}
+
+func TestFinalizeRevalidatesIdentity(t *testing.T) {
+	e := newEnv(t)
+	other := t.TempDir()
+	run(t, other, "git", "clone", "-q", filepath.Join(e.root, "owner", "repo.git"), ".")
+	base := strings.TrimSpace(run(t, other, "git", "rev-parse", "HEAD"))
+	commit(t, other, "Someone Else", "else@example.com", "x.txt", "x\n", "upstream x")
+	run(t, other, "git", "push", "-q", "origin", "HEAD:main")
+	run(t, e.work, "git", "pull", "-q", "origin", "main")
+	commit(t, e.work, testName, testEmail, "a.txt", "a\n", "mine on x")
+	id := e.submit("push", testRepo, "HEAD:topic")
+	r := e.request(id)
+	if r.State != api.StatePending || len(r.Pinned.Commits) != 1 {
+		t.Fatalf("request %s %v", r.State, r.Pinned.Commits)
+	}
+
+	// Upstream drops the other author's commit before finalization reads
+	// the cache; it would join the pinned set without an identity check.
+	run(t, other, "git", "push", "-q", "--force", "origin", base+":main")
+	repoID := e.fake.RepoID(testRepo)
+	l := lockFor(&e.srv.repoLocks, repoID)
+	l.Lock()
+	err := e.srv.refreshCache(t.Context(), repoID, testRepo)
+	l.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ie *identityError
+	_, err = e.srv.analyzePush(t.Context(), id, repoID, "refs/heads/topic", "", r.Pinned.New, "")
+	if !errors.As(err, &ie) || !strings.Contains(err.Error(), "else@example.com") {
+		t.Fatalf("analyze after upstream rewrite: %v", err)
 	}
 }
