@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"net/http"
@@ -274,5 +275,22 @@ func TestHistoryPagination(t *testing.T) {
 	_, body = e.uiDo("GET", next, nil)
 	if n := strings.Count(body, `<a href="/requests/`); n != 5 || !strings.Contains(body, `href="/requests/1"`) || strings.Contains(body, ">Older<") {
 		t.Fatalf("second page: %d rows", n)
+	}
+}
+
+func TestMaxPendingCheckedOnInsert(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.MaxPending = 1 })
+	e.submit("issue", "create", testRepo, "--title", "A")
+	// A submission that passed the early check races with the one above.
+	err := e.srv.insert(t.Context(), &request{Kind: api.KindIssueCreate, State: api.StatePending, RequesterID: "ip:x", RequesterLabel: "x",
+		CallerIP: "x", Repo: testRepo, RepoID: 1, CreatedAt: e.clock.Now(), ExpiresAt: e.clock.Now().Add(time.Hour)}, nil)
+	var he *httpError
+	if !errors.As(err, &he) || he.status != 429 {
+		t.Fatalf("insert over the limit: %v", err)
+	}
+	var n int
+	e.srv.db.QueryRow(`SELECT count(*) FROM requests`).Scan(&n)
+	if n != 1 {
+		t.Fatalf("%d requests stored", n)
 	}
 }

@@ -519,6 +519,15 @@ func (s *Server) insert(ctx context.Context, r *request, ups []upload) error {
 		return err
 	}
 	defer tx.Rollback()
+	if r.State == api.StatePending || r.State == api.StateReserved {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM requests WHERE state IN (?, ?)`, api.StateReserved, api.StatePending).Scan(&n); err != nil {
+			return err
+		}
+		if n >= s.cfg.MaxPending {
+			return errf(429, "too many pending requests (%d); wait for decisions or cancel some", n)
+		}
+	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO requests (kind, state, requester_id, requester_label, caller_ip, thread, project, why, model,
 		repo, repo_id, payload, pinned, revises, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.Kind, r.State, r.RequesterID, r.RequesterLabel, r.CallerIP, r.Fields.Thread, r.Fields.Project, r.Fields.Why, r.Fields.Model,
