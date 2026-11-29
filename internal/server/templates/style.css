@@ -841,22 +841,20 @@ tbody tr:hover {
 }
 
 /* Every cell links to the request, so the whole row is clickable. The links
-   are per cell because Safari does not position content against a <tr>. The
-   1px height lets each link stretch to the full row height. */
+   are per cell because Safari does not position content against a <tr>; each
+   link's overlay covers its own cell, padding included. */
 .linked-rows tbody td {
-  padding: 0;
-  height: 1px;
-}
-
-.linked-rows tbody td.col-actions {
-  padding: 11px 14px;
+  position: relative;
 }
 
 .row-link {
-  display: block;
-  height: 100%;
-  padding: 11px 14px;
   color: inherit;
+}
+
+.row-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
 }
 
 .row-link:hover {
