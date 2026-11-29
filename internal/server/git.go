@@ -280,14 +280,10 @@ func checkIdentity(recv gitFn, commits []string, tagObject, name, email string) 
 	return problems, nil
 }
 
-func touchesWorkflows(paths []string) bool {
-	for _, p := range paths {
-		if strings.HasPrefix(p, ".github/workflows/") {
-			return true
-		}
-	}
-	return false
-}
+// workflowPathspec limits diffs to the workflow directory. It is literal, and
+// diffs using it pass --no-renames so a move out of the directory still shows
+// its deleted side; any output then means the directory is touched.
+const workflowPathspec = ":(literal).github/workflows/"
 
 func emptyTree(recv gitFn) string {
 	out, err := recv(strings.NewReader(""), "hash-object", "-t", "tree", "--stdin")
@@ -334,21 +330,22 @@ func (s *Server) analyzePush(ctx context.Context, id, repoID int64, ref, old, ne
 		}
 	}
 	if len(p.Commits) > 0 {
-		out, err := recv(strings.NewReader(strings.Join(p.Commits, "\n")+"\n"), "diff-tree", "--stdin", "-r", "-m", "--root", "--name-only", "--no-commit-id")
+		out, err := recv(strings.NewReader(strings.Join(p.Commits, "\n")+"\n"), "diff-tree", "--stdin", "-r", "-m", "--root",
+			"--name-only", "--no-commit-id", "--no-renames", "-z", "--", workflowPathspec)
 		if err != nil {
 			return p, err
 		}
-		p.Workflows = touchesWorkflows(lines(out))
+		p.Workflows = len(out) > 0
 	}
 	base := p.Base
 	if base == "" {
 		base = emptyTree(recv)
 	}
-	out, err := recv(nil, "diff", "--name-only", base, p.Peeled, "--")
+	out, err := recv(nil, "diff", "--name-only", "--no-renames", "-z", base, p.Peeled, "--", workflowPathspec)
 	if err != nil {
 		return p, err
 	}
-	p.Workflows = p.Workflows || touchesWorkflows(lines(out))
+	p.Workflows = p.Workflows || len(out) > 0
 	return p, nil
 }
 

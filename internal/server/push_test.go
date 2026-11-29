@@ -514,3 +514,29 @@ func TestReceiveRepoAppearsConfigured(t *testing.T) {
 		t.Fatalf("missing receive repository: %s", resp.Status)
 	}
 }
+
+func TestWorkflowDetection(t *testing.T) {
+	e := newEnv(t)
+	// A name git quotes in its output.
+	commit(t, e.work, testName, testEmail, ".github/workflows/we\"ird.yml", "on: push\n", "quoted workflow")
+	id := e.submit("push", testRepo, "HEAD:topic")
+	if !e.request(id).Pinned.Workflows {
+		t.Error("quoted workflow path not flagged")
+	}
+
+	// A workflow renamed out of the directory by the net diff of a force
+	// push whose incoming commit does not touch the directory.
+	run(t, e.work, "git", "reset", "-q", "--hard", "origin/main")
+	commit(t, e.work, "Someone Else", "else@example.com", ".github/workflows/ci.yml", "on: push\njobs: {}\n", "add ci")
+	run(t, e.work, "git", "push", "-q", "origin", "HEAD:main")
+	run(t, e.work, "git", "reset", "-q", "--hard", "HEAD~1")
+	commit(t, e.work, testName, testEmail, "old-ci.yml", "on: push\njobs: {}\n", "keep a copy")
+	id = e.submit("push", testRepo, "HEAD:main", "--force")
+	r := e.request(id)
+	if !r.Pinned.Force || len(r.Pinned.Commits) != 1 {
+		t.Fatalf("pinned %+v", r.Pinned)
+	}
+	if !r.Pinned.Workflows {
+		t.Error("workflow renamed out of the directory not flagged")
+	}
+}
