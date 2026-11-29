@@ -151,6 +151,11 @@ func New(cfg Config, logger *log.Logger) (*Server, error) {
 	if _, err := parseArgon2(strings.TrimSpace(string(hash))); err != nil {
 		return nil, fmt.Errorf("password hash file: %w", err)
 	}
+	// The cache's object directory is passed in GIT_ALTERNATE_OBJECT_DIRECTORIES,
+	// which git splits at ':'.
+	if strings.ContainsAny(cfg.StateDir, ":\"") {
+		return nil, errors.New("state directory path must not contain ':' or '\"'")
+	}
 	for _, d := range []string{"", "cache", "receive", "attachments", "hooks"} {
 		if err := os.MkdirAll(filepath.Join(cfg.StateDir, d), 0o750); err != nil {
 			return nil, err
