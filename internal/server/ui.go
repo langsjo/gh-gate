@@ -33,6 +33,9 @@ var templateFS embed.FS
 //go:embed templates/style.css
 var uiCSS string
 
+//go:embed templates/fonts/*.woff2
+var fontFS embed.FS
+
 const sessionCookie = "gh_gate_session"
 const sessionLifetime = 30 * 24 * time.Hour
 
@@ -124,7 +127,7 @@ func (s *Server) session(r *http.Request) *session {
 
 func securityHeaders(w http.ResponseWriter) {
 	h := w.Header()
-	h.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; media-src 'self'; font-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "no-referrer")
@@ -197,6 +200,22 @@ func (s *Server) UIHandler() http.Handler {
 			}
 		}
 	}
+
+	mux.HandleFunc("GET /assets/fonts/{name}", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		if !strings.HasSuffix(name, ".woff2") || strings.ContainsAny(name, `/\`) {
+			http.NotFound(w, r)
+			return
+		}
+		data, err := fontFS.ReadFile("templates/fonts/" + name)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "font/woff2")
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		w.Write(data)
+	})
 
 	mux.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) {
 		render(w, r, "login", nil, nil)

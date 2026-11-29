@@ -1,6 +1,7 @@
-{{define "diff"}}<pre>{{range .}}<span class="{{.Class}}">{{.Text}}</span>{{end}}</pre>{{end}}
+{{define "diff"}}<pre>{{range .}}<span class="{{.Class}}">{{if .HTML}}{{.HTML}}{{else}}{{.Text}}{{end}}</span>{{end}}</pre>{{end}}
 {{define "content"}}
 {{$r := .R}}
+<div class="request-page">
 {{if eq $r.State "pending"}}
 <a href="/" class="breadcrumb">&larr; Back to pending</a>
 {{else}}
@@ -329,5 +330,6 @@
 {{end}}
 </tbody>
 </table>
+</div>
 </div>
 {{end}}

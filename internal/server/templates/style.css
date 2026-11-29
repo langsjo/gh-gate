@@ -1,3 +1,19 @@
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/assets/fonts/JetBrainsMono-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("/assets/fonts/JetBrainsMono-SemiBold.woff2") format("woff2");
+}
+
 :root {
   --bg: #f6f7f5;
   --surface: #ffffff;
@@ -44,12 +60,23 @@
   --diff-meta-bg: #f1f3ef;
   --diff-commit-ink: #92400e;
 
+  --tok-kw: #9a1c4b;
+  --tok-type: #0e5a6f;
+  --tok-fn: #1d4ed8;
+  --tok-str: #15623a;
+  --tok-num: #9a4a06;
+  --tok-com: #6b7268;
+  --tok-tag: #0f766e;
+  --tok-attr: #7c4d0f;
+  --tok-var: #334155;
+  --tok-op: #52574f;
+
   --radius-sm: 4px;
   --radius: 6px;
   --radius-lg: 8px;
 
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
-  --font-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+  --font-mono: "JetBrains Mono", "IBM Plex Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", "DejaVu Sans Mono", ui-monospace, monospace;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -98,6 +125,17 @@
     --diff-hunk-ink: #5eead4;
     --diff-meta-bg: #1e211e;
     --diff-commit-ink: #fbbf24;
+
+    --tok-kw: #fb7185;
+    --tok-type: #67e8f9;
+    --tok-fn: #93c5fd;
+    --tok-str: #86efac;
+    --tok-num: #fdba74;
+    --tok-com: #868e82;
+    --tok-tag: #5eead4;
+    --tok-attr: #fcd34d;
+    --tok-var: #cbd5e1;
+    --tok-op: #b4bbb0;
   }
 }
 
@@ -898,6 +936,16 @@ tbody tr:hover {
 
 /* Request header */
 
+.request-page {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.request-page .markdown {
+  font-family: var(--font-sans);
+  font-variant-numeric: normal;
+}
+
 .req-header {
   display: flex;
   flex-wrap: wrap;
@@ -1027,7 +1075,7 @@ pre {
   padding: 12px 14px;
 }
 
-pre span {
+pre > span {
   display: block;
   white-space: pre;
   padding: 0 14px;
@@ -1044,6 +1092,40 @@ pre span {
   background: var(--diff-del-bg);
   color: var(--diff-del-ink);
 }
+
+.add.hl,
+.del.hl,
+.hl {
+  color: var(--ink);
+}
+
+.diff-sign {
+  display: inline-block;
+  width: 1.1em;
+  user-select: none;
+  color: var(--ink-muted);
+}
+
+.add > .diff-sign {
+  color: var(--diff-add-ink);
+  font-weight: 600;
+}
+
+.del > .diff-sign {
+  color: var(--diff-del-ink);
+  font-weight: 600;
+}
+
+.tok-kw { color: var(--tok-kw); font-weight: 600; }
+.tok-type { color: var(--tok-type); }
+.tok-fn { color: var(--tok-fn); }
+.tok-str { color: var(--tok-str); }
+.tok-num { color: var(--tok-num); }
+.tok-com { color: var(--tok-com); font-style: italic; }
+.tok-tag { color: var(--tok-tag); }
+.tok-attr { color: var(--tok-attr); }
+.tok-var { color: var(--tok-var); }
+.tok-op { color: var(--tok-op); }
 
 .hunk {
   background: var(--diff-hunk-bg);
@@ -1064,7 +1146,7 @@ pre span {
   border-top: 1px solid var(--border);
 }
 
-pre span.commit:first-child {
+pre > span.commit:first-child {
   margin-top: 0;
   padding-top: 0;
   border-top: none;

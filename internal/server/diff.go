@@ -1,41 +1,314 @@
 package server
 
-import "strings"
+import (
+	"html"
+	"html/template"
+	"path"
+	"strconv"
+	"strings"
+
+	"github.com/alecthomas/chroma/v2"
+	"github.com/alecthomas/chroma/v2/lexers"
+)
 
 type diffLine struct {
-	Class string // "add", "del", "hunk", "meta" or ""
-	Text  string
+	Class string        // "add", "del", "hunk", "meta", "commit", with optional " hl"
+	Text  string        // plain text (auto-escaped by html/template)
+	HTML  template.HTML // pre-escaped syntax-highlighted HTML
 }
 
-const maxPreview = 2 << 20
+const (
+	maxPreview       = 2 << 20
+	maxHighlightHunk = 256 << 10
+	maxHighlightLine = 4096
+)
 
-// patchLines splits git output into lines classified for display.
+// patchLines splits git output into lines classified for display, applying
+// server-side syntax highlighting to recognized source files inside hunks.
 func patchLines(s string) []diffLine {
 	truncated := false
 	if len(s) > maxPreview {
 		s, truncated = s[:maxPreview], true
 	}
+	raw := strings.Split(strings.TrimRight(s, "\n"), "\n")
 	var out []diffLine
-	for _, l := range strings.Split(strings.TrimRight(s, "\n"), "\n") {
-		c := ""
-		switch {
-		case strings.HasPrefix(l, "+++ "), strings.HasPrefix(l, "--- "), strings.HasPrefix(l, "diff --git "):
-			c = "meta"
-		case strings.HasPrefix(l, "commit "):
-			c = "commit"
-		case strings.HasPrefix(l, "+"):
-			c = "add"
-		case strings.HasPrefix(l, "-"):
-			c = "del"
-		case strings.HasPrefix(l, "@@"):
-			c = "hunk"
+	var lexer chroma.Lexer
+	inHunk := false
+	var hunk []string
+
+	flush := func() {
+		if len(hunk) == 0 {
+			return
 		}
-		out = append(out, diffLine{c, l})
+		out = append(out, renderHunk(lexer, hunk)...)
+		hunk = hunk[:0]
 	}
+
+	for _, l := range raw {
+		if inHunk && isHunkLine(l) {
+			hunk = append(hunk, l)
+			continue
+		}
+		if inHunk && strings.HasPrefix(l, `\ `) {
+			flush()
+			out = append(out, diffLine{Class: "meta", Text: l})
+			continue
+		}
+		flush()
+		inHunk = false
+
+		switch {
+		case strings.HasPrefix(l, "commit "):
+			lexer = nil
+			out = append(out, diffLine{Class: "commit", Text: l})
+		case strings.HasPrefix(l, "diff --git "):
+			lexer = matchLexer(diffGitPath(l))
+			out = append(out, diffLine{Class: "meta", Text: l})
+		case strings.HasPrefix(l, "--- "):
+			if p := headerPath(l[4:], "a/"); p != "" {
+				if lx := matchLexer(p); lx != nil {
+					lexer = lx
+				}
+			}
+			out = append(out, diffLine{Class: "meta", Text: l})
+		case strings.HasPrefix(l, "+++ "):
+			if p := headerPath(l[4:], "b/"); p != "" {
+				if lx := matchLexer(p); lx != nil {
+					lexer = lx
+				}
+			}
+			out = append(out, diffLine{Class: "meta", Text: l})
+		case strings.HasPrefix(l, "@@"):
+			inHunk = true
+			out = append(out, diffLine{Class: "hunk", Text: l})
+		default:
+			out = append(out, diffLine{Text: l})
+		}
+	}
+	flush()
 	if truncated {
-		out = append(out, diffLine{"meta", "[output truncated]"})
+		out = append(out, diffLine{Class: "meta", Text: "[output truncated]"})
 	}
 	return out
+}
+
+func isHunkLine(l string) bool {
+	if l == "" {
+		return true
+	}
+	switch l[0] {
+	case ' ', '+', '-':
+		if strings.HasPrefix(l, "--- ") || strings.HasPrefix(l, "+++ ") {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+func diffGitPath(l string) string {
+	// Format: diff --git a/<old> b/<new> (paths may be C-quoted).
+	rest := strings.TrimPrefix(l, "diff --git ")
+	if idx := strings.LastIndex(rest, " b/"); idx >= 0 {
+		return rest[idx+3:]
+	}
+	if idx := strings.LastIndex(rest, ` "b/`); idx >= 0 {
+		return unquoteGitPath(rest[idx+1:], "b/")
+	}
+	return ""
+}
+
+func headerPath(raw, prefix string) string {
+	// Strip optional tab-separated timestamp.
+	if i := strings.IndexByte(raw, '\t'); i >= 0 {
+		raw = raw[:i]
+	}
+	if raw == "/dev/null" {
+		return ""
+	}
+	return unquoteGitPath(raw, prefix)
+}
+
+func unquoteGitPath(p, prefix string) string {
+	if len(p) >= 2 && p[0] == '"' && p[len(p)-1] == '"' {
+		if u, err := strconv.Unquote(p); err == nil {
+			p = u
+		}
+	}
+	return strings.TrimPrefix(p, prefix)
+}
+
+func matchLexer(filename string) chroma.Lexer {
+	if filename == "" {
+		return nil
+	}
+	base := path.Base(filename)
+	lx := lexers.Match(base)
+	if lx == nil {
+		lx = lexers.Match(filename)
+	}
+	if lx == nil {
+		return nil
+	}
+	name := strings.ToLower(lx.Config().Name)
+	if name == "plaintext" || name == "fallback" {
+		return nil
+	}
+	return chroma.Coalesce(lx)
+}
+
+func renderHunk(lexer chroma.Lexer, lines []string) []diffLine {
+	if lexer == nil || !canHighlight(lines) {
+		out := make([]diffLine, len(lines))
+		for i, l := range lines {
+			c := ""
+			if strings.HasPrefix(l, "+") {
+				c = "add"
+			} else if strings.HasPrefix(l, "-") {
+				c = "del"
+			}
+			out[i] = diffLine{Class: c, Text: l}
+		}
+		return out
+	}
+
+	var oldCode, newCode []string
+	for _, l := range lines {
+		switch {
+		case strings.HasPrefix(l, "+"):
+			newCode = append(newCode, l[1:])
+		case strings.HasPrefix(l, "-"):
+			oldCode = append(oldCode, l[1:])
+		case strings.HasPrefix(l, " "):
+			oldCode = append(oldCode, l[1:])
+			newCode = append(newCode, l[1:])
+		default:
+			oldCode = append(oldCode, "")
+			newCode = append(newCode, "")
+		}
+	}
+
+	oldHL := highlightCodeLines(lexer, oldCode)
+	newHL := highlightCodeLines(lexer, newCode)
+
+	out := make([]diffLine, len(lines))
+	oi, ni := 0, 0
+	for i, l := range lines {
+		switch {
+		case strings.HasPrefix(l, "+"):
+			out[i] = diffLine{Class: "add hl", HTML: template.HTML(`<span class="diff-sign">+</span>` + newHL[ni])}
+			ni++
+		case strings.HasPrefix(l, "-"):
+			out[i] = diffLine{Class: "del hl", HTML: template.HTML(`<span class="diff-sign">-</span>` + oldHL[oi])}
+			oi++
+		case strings.HasPrefix(l, " "):
+			out[i] = diffLine{Class: "hl", HTML: template.HTML(`<span class="diff-sign"> </span>` + newHL[ni])}
+			oi++
+			ni++
+		default:
+			out[i] = diffLine{Class: "hl", HTML: template.HTML(`<span class="diff-sign"> </span>`)}
+			oi++
+			ni++
+		}
+	}
+	return out
+}
+
+func canHighlight(lines []string) bool {
+	total := 0
+	for _, l := range lines {
+		if len(l) > maxHighlightLine {
+			return false
+		}
+		total += len(l) + 1
+		if total > maxHighlightHunk {
+			return false
+		}
+	}
+	return true
+}
+
+func highlightCodeLines(lexer chroma.Lexer, lines []string) []string {
+	if len(lines) == 0 {
+		return nil
+	}
+	it, err := lexer.Tokenise(nil, strings.Join(lines, "\n"))
+	if err != nil {
+		out := make([]string, len(lines))
+		for i, l := range lines {
+			out[i] = html.EscapeString(l)
+		}
+		return out
+	}
+
+	builders := make([]strings.Builder, len(lines))
+	idx := 0
+	for tok := it(); tok != chroma.EOF; tok = it() {
+		if idx >= len(builders) {
+			break
+		}
+		cls := tokenClass(tok.Type)
+		parts := strings.Split(tok.Value, "\n")
+		for i, part := range parts {
+			if i > 0 {
+				idx++
+				if idx >= len(builders) {
+					break
+				}
+			}
+			if part == "" {
+				continue
+			}
+			esc := html.EscapeString(part)
+			if cls != "" {
+				builders[idx].WriteString(`<span class="`)
+				builders[idx].WriteString(cls)
+				builders[idx].WriteString(`">`)
+				builders[idx].WriteString(esc)
+				builders[idx].WriteString(`</span>`)
+			} else {
+				builders[idx].WriteString(esc)
+			}
+		}
+	}
+
+	out := make([]string, len(lines))
+	for i := range builders {
+		out[i] = builders[i].String()
+	}
+	return out
+}
+
+func tokenClass(t chroma.TokenType) string {
+	switch t {
+	case chroma.KeywordType:
+		return "tok-type"
+	case chroma.NameFunction, chroma.NameFunctionMagic, chroma.NameClass, chroma.NameDecorator:
+		return "tok-fn"
+	case chroma.NameTag:
+		return "tok-tag"
+	case chroma.NameAttribute, chroma.NameBuiltin, chroma.NameBuiltinPseudo, chroma.NameConstant, chroma.NameNamespace:
+		return "tok-attr"
+	case chroma.NameVariable, chroma.NameVariableClass, chroma.NameVariableGlobal, chroma.NameVariableInstance, chroma.NameVariableMagic:
+		return "tok-var"
+	case chroma.OperatorWord:
+		return "tok-kw"
+	}
+	switch t.SubCategory() {
+	case chroma.LiteralString:
+		return "tok-str"
+	case chroma.LiteralNumber:
+		return "tok-num"
+	}
+	switch t.Category() {
+	case chroma.Comment:
+		return "tok-com"
+	case chroma.Keyword:
+		return "tok-kw"
+	case chroma.Operator:
+		return "tok-op"
+	}
+	return ""
 }
 
 // diffText returns a line diff of a and b.
@@ -44,10 +317,10 @@ func diffText(a, b string) []diffLine {
 	if len(al)*len(bl) > 4_000_000 {
 		var out []diffLine
 		for _, l := range al {
-			out = append(out, diffLine{"del", "-" + l})
+			out = append(out, diffLine{Class: "del", Text: "-" + l})
 		}
 		for _, l := range bl {
-			out = append(out, diffLine{"add", "+" + l})
+			out = append(out, diffLine{Class: "add", Text: "+" + l})
 		}
 		return out
 	}
@@ -70,14 +343,14 @@ func diffText(a, b string) []diffLine {
 	for i < len(al) || j < len(bl) {
 		switch {
 		case i < len(al) && j < len(bl) && al[i] == bl[j]:
-			out = append(out, diffLine{"", " " + al[i]})
+			out = append(out, diffLine{Text: " " + al[i]})
 			i++
 			j++
 		case j < len(bl) && (i == len(al) || lcs[i][j+1] >= lcs[i+1][j]):
-			out = append(out, diffLine{"add", "+" + bl[j]})
+			out = append(out, diffLine{Class: "add", Text: "+" + bl[j]})
 			j++
 		default:
-			out = append(out, diffLine{"del", "-" + al[i]})
+			out = append(out, diffLine{Class: "del", Text: "-" + al[i]})
 			i++
 		}
 	}

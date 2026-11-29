@@ -1,0 +1,112 @@
+package server
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestPatchLinesSyntaxHighlighting(t *testing.T) {
+	patch := strings.Join([]string{
+		"diff --git a/server.go b/server.go",
+		"index 1111111..2222222 100644",
+		"--- a/server.go",
+		"+++ b/server.go",
+		"@@ -1,5 +1,6 @@",
+		" package main",
+		" /* multi-line",
+		"-   old comment */",
+		"+   new comment */",
+		"-func old() { return }",
+		"+func greet() string { return \"<script>alert(1)</script>\" }",
+		"+const count = 42",
+		"diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml",
+		"--- /dev/null",
+		"+++ b/.github/workflows/ci.yml",
+		"@@ -0,0 +1,2 @@",
+		"+name: CI",
+		"+runs-on: ubuntu-latest",
+		"diff --git a/a.txt b/a.txt",
+		"--- /dev/null",
+		"+++ b/a.txt",
+		"@@ -0,0 +1 @@",
+		"+plain text",
+	}, "\n")
+
+	lines := patchLines(patch)
+
+	var sawKeyword, sawString, sawNumber, sawYAMLTag, sawMultiLineComment, sawEscapedScript, sawPlain bool
+	for _, l := range lines {
+		s := string(l.HTML)
+		if strings.Contains(s, `<script>`) {
+			t.Fatalf("unescaped script tag in highlighted line: %s", s)
+		}
+		if l.Class == "add hl" && strings.Contains(s, `<span class="tok-kw">func</span>`) {
+			sawKeyword = true
+		}
+		if l.Class == "add hl" && strings.Contains(s, `<span class="tok-str">&#34;&lt;script&gt;alert(1)&lt;/script&gt;&#34;</span>`) {
+			sawString = true
+			sawEscapedScript = true
+		}
+		if l.Class == "add hl" && strings.Contains(s, `<span class="tok-num">42</span>`) {
+			sawNumber = true
+		}
+		if l.Class == "add hl" && strings.Contains(s, `<span class="tok-tag">name</span>`) {
+			sawYAMLTag = true
+		}
+		if l.Class == "add hl" && strings.Contains(s, `<span class="tok-com">`) && strings.Contains(s, `new comment */`) {
+			sawMultiLineComment = true
+		}
+		if l.Class == "add" && l.HTML == "" && l.Text == "+plain text" {
+			sawPlain = true
+		}
+	}
+	if !sawKeyword {
+		t.Error("expected highlighted Go keyword in added line")
+	}
+	if !sawString || !sawEscapedScript {
+		t.Error("expected HTML-escaped highlighted Go string literal")
+	}
+	if !sawNumber {
+		t.Error("expected highlighted numeric literal")
+	}
+	if !sawYAMLTag {
+		t.Error("expected highlighted YAML key")
+	}
+	if !sawMultiLineComment {
+		t.Error("expected multi-line comment state preserved across hunk lines")
+	}
+	if !sawPlain {
+		t.Error("expected plain .txt file to remain unhighlighted")
+	}
+}
+
+func TestPatchLinesDeletedAndQuotedPaths(t *testing.T) {
+	patch := strings.Join([]string{
+		`diff --git "a/dir/my file.go" "b/dir/my file.go"`,
+		`--- "a/dir/my file.go"`,
+		"+++ /dev/null",
+		"@@ -1 +0,0 @@",
+		"-package gone",
+	}, "\n")
+
+	lines := patchLines(patch)
+	found := false
+	for _, l := range lines {
+		if l.Class == "del hl" && strings.Contains(string(l.HTML), `<span class="tok-kw">package</span>`) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected syntax highlighting for deleted quoted Go file, got %+v", lines)
+	}
+}
+
+func TestPatchLinesSkipsOversizedLine(t *testing.T) {
+	longLine := "+" + strings.Repeat("a", maxHighlightLine+10)
+	patch := "diff --git a/big.js b/big.js\n--- /dev/null\n+++ b/big.js\n@@ -0,0 +1 @@\n" + longLine
+	lines := patchLines(patch)
+	last := lines[len(lines)-1]
+	if last.Class != "add" || last.HTML != "" || last.Text != longLine {
+		t.Fatalf("expected fallback to plain line for oversized line, got class=%q htmlLen=%d", last.Class, len(last.HTML))
+	}
+}
