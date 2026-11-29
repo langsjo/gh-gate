@@ -294,3 +294,26 @@ func TestMaxPendingCheckedOnInsert(t *testing.T) {
 		t.Fatalf("%d requests stored", n)
 	}
 }
+
+func TestLateUploadNotFinalized(t *testing.T) {
+	e := newEnv(t)
+	var body bytes.Buffer
+	json.NewEncoder(&body).Encode(api.CreateRequest{Kind: api.KindPush, Repo: testRepo,
+		Fields: api.Fields{Thread: "t", Project: "p", Why: "w", Model: "m"}, Payload: api.Payload{Ref: "refs/heads/late"}})
+	resp, err := http.Post(e.api.URL+"/api/requests", "application/json", &body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r api.Request
+	json.NewDecoder(resp.Body).Decode(&r)
+	resp.Body.Close()
+	// The upload completes after the reservation deadline.
+	run(t, e.work, "git", "--git-dir", e.srv.receiveDir(r.ID), "update-ref", fmt.Sprintf("refs/gh-gate/%d", r.ID), e.remoteTip("refs/heads/main"))
+	e.clock.Advance(e.cfg.ReservationExpiry + time.Minute)
+	if err := e.srv.finalizePush(t.Context(), r.ID); err != nil {
+		t.Fatal(err)
+	}
+	mustState(t, e, r.ID, api.StateReserved)
+	e.srv.expire(t.Context())
+	mustState(t, e, r.ID, api.StateExpired)
+}

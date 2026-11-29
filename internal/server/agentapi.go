@@ -606,8 +606,10 @@ func (s *Server) finalizePush(ctx context.Context, id int64) error {
 	r.State = api.StatePending
 	r.ExpiresAt = s.now().Add(s.cfg.RequestExpiry)
 	r.ContentHash = contentHash(r)
-	res, err := s.db.ExecContext(ctx, `UPDATE requests SET state = ?, pinned = ?, content_hash = ?, expires_at = ? WHERE id = ? AND state = ?`,
-		api.StatePending, mustJSON(pinned), r.ContentHash, r.ExpiresAt.Unix(), id, api.StateReserved)
+	// An upload finishing after the reservation deadline is not finalized;
+	// the request expires instead.
+	res, err := s.db.ExecContext(ctx, `UPDATE requests SET state = ?, pinned = ?, content_hash = ?, expires_at = ? WHERE id = ? AND state = ? AND expires_at > ?`,
+		api.StatePending, mustJSON(pinned), r.ContentHash, r.ExpiresAt.Unix(), id, api.StateReserved, s.now().Unix())
 	if err != nil {
 		return err
 	}
