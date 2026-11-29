@@ -115,6 +115,123 @@ func patchLines(s string) []diffLine {
 	return out
 }
 
+// diffCommit is one commit of git show output, or the whole of git diff
+// output: header lines (commit metadata, message, stat) and the changed files.
+type diffCommit struct {
+	Header []diffLine
+	Files  []diffFile
+}
+
+// diffFile is the part of a patch for one file.
+type diffFile struct {
+	Path      string
+	OldPath   string // set for renames and copies
+	Status    string // "added", "deleted", "renamed", "copied", "mode changed" or empty
+	Binary    bool
+	Add, Del  int
+	Lines     []diffLine
+	Collapsed string // why the file starts collapsed; empty when it starts open
+}
+
+// maxOpenFileLines is the number of changed lines above which a file starts
+// collapsed.
+const maxOpenFileLines = 400
+
+// lockfiles are generated dependency lockfiles, which start collapsed.
+var lockfiles = map[string]bool{
+	"go.sum": true, "flake.lock": true, "package-lock.json": true, "yarn.lock": true,
+	"pnpm-lock.yaml": true, "Cargo.lock": true, "poetry.lock": true, "uv.lock": true,
+	"Gemfile.lock": true, "composer.lock": true, "bun.lock": true,
+}
+
+// patchFiles groups patchLines output by commit and file. Classification
+// comes from patchLines, so header-like lines inside hunks never start a
+// file. The "diff --git", "---" and "+++" lines are dropped because the file
+// summary shows the path; other extended header lines, such as mode changes,
+// are kept.
+func patchFiles(s string) []diffCommit {
+	var out []diffCommit
+	var cur *diffCommit
+	var f *diffFile
+	inHeader := false
+	for _, l := range patchLines(s) {
+		if l.Class == "commit" || cur == nil {
+			out = append(out, diffCommit{})
+			cur, f = &out[len(out)-1], nil
+		}
+		if l.Class == "meta" && strings.HasPrefix(l.Text, "diff --git ") {
+			cur.Files = append(cur.Files, diffFile{Path: diffGitPath(l.Text)})
+			f, inHeader = &cur.Files[len(cur.Files)-1], true
+			continue
+		}
+		if f == nil {
+			cur.Header = append(cur.Header, l)
+			continue
+		}
+		if l.Class == "hunk" {
+			inHeader = false
+		}
+		if inHeader {
+			if fileHeaderLine(f, l.Text) {
+				continue
+			}
+		} else if strings.HasPrefix(l.Class, "add") {
+			f.Add++
+		} else if strings.HasPrefix(l.Class, "del") {
+			f.Del++
+		}
+		f.Lines = append(f.Lines, l)
+	}
+	for i := range out {
+		for j := range out[i].Files {
+			f := &out[i].Files[j]
+			switch {
+			case strings.HasPrefix(f.Path, ".github/workflows/"):
+			case lockfiles[path.Base(f.Path)]:
+				f.Collapsed = "lockfile"
+			case f.Add+f.Del > maxOpenFileLines:
+				f.Collapsed = "large diff"
+			}
+		}
+	}
+	return out
+}
+
+// fileHeaderLine records what an extended header line says about f and
+// reports whether the line is dropped from display.
+func fileHeaderLine(f *diffFile, l string) bool {
+	switch {
+	case strings.HasPrefix(l, "--- "):
+		if p := headerPath(l[4:], "a/"); p != "" && f.Status == "deleted" {
+			f.Path = p
+		}
+		return true
+	case strings.HasPrefix(l, "+++ "):
+		if p := headerPath(l[4:], "b/"); p != "" {
+			f.Path = p
+		}
+		return true
+	case strings.HasPrefix(l, "new file mode "):
+		f.Status = "added"
+	case strings.HasPrefix(l, "deleted file mode "):
+		f.Status = "deleted"
+	case strings.HasPrefix(l, "rename from "), strings.HasPrefix(l, "copy from "):
+		from, p, _ := strings.Cut(l, " from ")
+		f.OldPath = unquoteGitPath(p, "")
+		f.Status = map[string]string{"rename": "renamed", "copy": "copied"}[from]
+	case strings.HasPrefix(l, "rename to "), strings.HasPrefix(l, "copy to "):
+		_, p, _ := strings.Cut(l, " to ")
+		f.Path = unquoteGitPath(p, "")
+	case strings.HasPrefix(l, "old mode "):
+		if f.Status == "" {
+			f.Status = "mode changed"
+		}
+	case strings.HasPrefix(l, "Binary files "), l == "GIT binary patch":
+		f.Binary = true
+	}
+	return false
+}
+
 // hunkCounts parses the line counts of a "@@ -a[,b] +c[,d] @@" header.
 func hunkCounts(header string) (oldN, newN int, ok bool) {
 	f := strings.Fields(header)

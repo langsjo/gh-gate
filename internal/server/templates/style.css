@@ -1058,6 +1058,91 @@ tbody tr:hover {
   color: var(--danger-ink);
 }
 
+.diff-commit-head {
+  border-bottom: 1px solid var(--border);
+}
+
+.diff-commit-head ~ .diff-commit-head {
+  border-top: 2px solid var(--border-strong);
+}
+
+.diff-file {
+  border-bottom: 1px solid var(--border);
+}
+
+.diff-file:last-child {
+  border-bottom: none;
+}
+
+.diff-file > summary {
+  padding: 7px 14px;
+  background: var(--surface);
+  font-size: 12.5px;
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.diff-file[open] > summary {
+  border-bottom: 1px solid var(--border);
+}
+
+.diff-file > summary::-webkit-details-marker {
+  display: none;
+}
+
+.diff-file > summary::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid var(--ink-muted);
+  border-bottom: 1.5px solid var(--ink-muted);
+  transform: rotate(-45deg);
+  transition: transform 0.12s ease;
+  flex-shrink: 0;
+}
+
+.diff-file[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+.diff-file-path {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.diff-file-tag {
+  font-size: 11px;
+  padding: 1px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--ink-secondary);
+}
+
+.diff-file-stat {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  margin-left: auto;
+}
+
+.diff-stat-add {
+  color: var(--diff-add-ink);
+}
+
+.diff-stat-del {
+  color: var(--diff-del-ink);
+}
+
+.diff-file-note {
+  font-size: 11.5px;
+  color: var(--warn-ink);
+}
+
 pre {
   margin: 0;
   background: var(--diff-bg);

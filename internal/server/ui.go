@@ -66,7 +66,7 @@ func (s *Server) templates() map[string]*template.Template {
 			}
 			return t.Local().Format("2006-01-02 15:04:05")
 		},
-		"patch":    patchLines,
+		"patch":    patchFiles,
 		"textdiff": diffText,
 		"deref": func(p *string) string {
 			if p == nil {

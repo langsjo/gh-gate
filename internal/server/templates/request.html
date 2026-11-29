@@ -1,4 +1,13 @@
 {{define "diff"}}<pre>{{range .}}<span class="{{.Class}}">{{if .HTML}}{{.HTML}}{{else}}{{.Text}}{{end}}</span>{{end}}</pre>{{end}}
+{{define "files"}}{{range .}}
+{{with .Header}}<div class="diff-commit-head">{{template "diff" .}}</div>{{end}}
+{{range .Files}}
+<details class="diff-file"{{if not .Collapsed}} open{{end}}>
+<summary><span class="diff-file-path">{{with .OldPath}}{{.}} &rarr; {{end}}{{.Path}}</span>{{with .Status}}<span class="diff-file-tag">{{.}}</span>{{end}}{{if .Binary}}<span class="diff-file-tag">binary</span>{{end}}<span class="diff-file-stat"><span class="diff-stat-add">+{{.Add}}</span> <span class="diff-stat-del">&minus;{{.Del}}</span></span>{{with .Collapsed}}<span class="diff-file-note">collapsed: {{.}}</span>{{end}}</summary>
+{{with .Lines}}{{template "diff" .}}{{end}}
+</details>
+{{end}}
+{{end}}{{end}}
 {{define "content"}}
 {{$r := .R}}
 <div class="request-page">
@@ -111,19 +120,19 @@
 {{with .Displaced}}
 <details class="diff-section displaced" open>
 <summary>Displaced commits ({{len $r.Pinned.Displaced}})</summary>
-{{template "diff" (patch .)}}
+{{template "files" (patch .)}}
 </details>
 {{end}}
 {{with .Commits}}
 <details class="diff-section" open>
 <summary>Incoming commits ({{len $r.Pinned.Commits}})</summary>
-{{template "diff" (patch .)}}
+{{template "files" (patch .)}}
 </details>
 {{end}}
 {{with .NetDiff}}
 <details class="diff-section" open>
 <summary>Net diff</summary>
-{{template "diff" (patch .)}}
+{{template "files" (patch .)}}
 </details>
 {{end}}
 {{end}}

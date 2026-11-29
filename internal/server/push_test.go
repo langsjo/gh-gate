@@ -30,7 +30,8 @@ func TestPushApprove(t *testing.T) {
 		t.Fatalf("pinned %+v", r.Pinned)
 	}
 	page := e.page(id)
-	for _, want := range []string{"add a", "+a", "Incoming commits (1)", "Net diff", "Written by the agent (untrusted)"} {
+	for _, want := range []string{"add a", "+a", "Incoming commits (1)", "Net diff", "Written by the agent (untrusted)",
+		`<details class="diff-file" open>`, `<span class="diff-file-path">a.txt</span><span class="diff-file-tag">added</span>`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("request page lacks %q", want)
 		}

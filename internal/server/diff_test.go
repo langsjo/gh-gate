@@ -131,3 +131,90 @@ func TestPatchLinesHeaderLikeHunkLines(t *testing.T) {
 		t.Fatalf("classes %v", classes)
 	}
 }
+
+func TestPatchFiles(t *testing.T) {
+	patch := strings.Join([]string{
+		"commit aaaa",
+		"Author:    A <a@example.com>",
+		"",
+		"    first",
+		"    diff --git a/fake b/fake",
+		"",
+		" main.go | 2 +-",
+		"diff --git a/main.go b/main.go",
+		"index 1111111..2222222 100644",
+		"--- a/main.go",
+		"+++ b/main.go",
+		"@@ -1,2 +1,2 @@",
+		"--- not a header",
+		"+diff --git a/x b/x",
+		" package main",
+		"diff --git a/old.txt b/new.txt",
+		"similarity index 90%",
+		"rename from old.txt",
+		"rename to new.txt",
+		"commit bbbb",
+		"",
+		"    second",
+		"",
+		"diff --git a/gone.txt b/gone.txt",
+		"deleted file mode 100644",
+		"--- a/gone.txt",
+		"+++ /dev/null",
+		"@@ -1 +0,0 @@",
+		"-bye",
+		"diff --git a/img.png b/img.png",
+		"new file mode 100644",
+		"Binary files /dev/null and b/img.png differ",
+		"diff --git a/go.sum b/go.sum",
+		"--- a/go.sum",
+		"+++ b/go.sum",
+		"@@ -1 +1 @@",
+		"-x",
+		"+y",
+		`diff --git "a/sp ace\tq" "b/sp ace\tq"`,
+		"old mode 100644",
+		"new mode 100755",
+	}, "\n")
+	got := patchFiles(patch)
+	if len(got) != 2 {
+		t.Fatalf("%d commits", len(got))
+	}
+	type want struct {
+		path, old, status string
+		binary            bool
+		add, del          int
+		collapsed         string
+	}
+	check := func(c diffCommit, ws []want) {
+		t.Helper()
+		if len(c.Files) != len(ws) {
+			t.Fatalf("files %+v", c.Files)
+		}
+		for i, w := range ws {
+			f := c.Files[i]
+			if f.Path != w.path || f.OldPath != w.old || f.Status != w.status || f.Binary != w.binary || f.Add != w.add || f.Del != w.del || f.Collapsed != w.collapsed {
+				t.Errorf("file %d: %+v, want %+v", i, f, w)
+			}
+		}
+	}
+	// The commit message line resembling a file header stays in the header.
+	if h := got[0].Header; len(h) != 7 || h[4].Text != "    diff --git a/fake b/fake" {
+		t.Errorf("header %+v", h)
+	}
+	check(got[0], []want{
+		{path: "main.go", add: 1, del: 1},
+		{path: "new.txt", old: "old.txt", status: "renamed"},
+	})
+	check(got[1], []want{
+		{path: "gone.txt", status: "deleted", del: 1},
+		{path: "img.png", status: "added", binary: true},
+		{path: "go.sum", add: 1, del: 1, collapsed: "lockfile"},
+		{path: "sp ace\tq", status: "mode changed"},
+	})
+	for _, l := range got[0].Files[0].Lines {
+		if strings.HasPrefix(l.Text, "+++ b/") || strings.HasPrefix(l.Text, "diff --git a/main.go") {
+			t.Errorf("file header line kept: %q", l.Text)
+		}
+	}
+}
