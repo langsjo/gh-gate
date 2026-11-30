@@ -32,8 +32,9 @@ func (s *Server) claimTx(ctx context.Context, tx *sql.Tx, id int64, hash, by str
 }
 
 // approve claims a request for the owner and starts execution. With terms, a
-// grant is created in the same transaction as the claim.
-func (s *Server) approve(ctx context.Context, id int64, hash string, terms *api.GrantTerms) (int64, error) {
+// grant is created in the same transaction as the claim. Edits are recorded
+// in the same transaction and apply to this request only.
+func (s *Server) approve(ctx context.Context, id int64, hash string, terms *api.GrantTerms, edits []api.Edit) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -58,6 +59,16 @@ func (s *Server) approve(ctx context.Context, id int64, hash string, terms *api.
 		return 0, err
 	}
 	detail := "by owner"
+	if len(edits) > 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE requests SET edits = ? WHERE id = ?`, mustJSON(edits), id); err != nil {
+			return 0, err
+		}
+		names := make([]string, len(edits))
+		for i, e := range edits {
+			names[i] = e.Field
+		}
+		detail += ", edited " + strings.Join(names, ", ")
+	}
 	if grantID != 0 {
 		detail += fmt.Sprintf(", created grant #%d", grantID)
 	}
@@ -163,6 +174,7 @@ func failed(format string, a ...any) (string, Result) {
 }
 
 func (s *Server) run(ctx context.Context, r *request) (string, Result) {
+	p := r.approvedPayload()
 	switch r.Kind {
 	case api.KindPush:
 		return s.runPush(ctx, r)
@@ -181,11 +193,11 @@ func (s *Server) run(ctx context.Context, r *request) (string, Result) {
 		}
 		return api.StateDone, Result{Note: note}
 	case api.KindPRMerge:
-		return s.runMerge(ctx, r)
+		return s.runMerge(ctx, r, p)
 	}
 
 	// The remaining kinds may carry attachments, uploaded before the write.
-	body := r.Payload.Body
+	body := p.Body
 	if body != nil && len(r.Attachments) > 0 {
 		b, err := s.uploadAttachments(ctx, r, *body)
 		if err != nil {
@@ -200,7 +212,6 @@ func (s *Server) run(ctx context.Context, r *request) (string, Result) {
 		} `json:"head"`
 	}
 	var err error
-	p := r.Payload
 	switch r.Kind {
 	case api.KindPRCreate:
 		in := map[string]any{"title": *p.Title, "head": p.Head, "base": *p.Base}
@@ -249,9 +260,21 @@ func (s *Server) run(ctx context.Context, r *request) (string, Result) {
 	return api.StateDone, res
 }
 
+// uploadAttachments uploads the attachments that body references and
+// replaces their placeholders with the asset URLs. An owner's edit may drop
+// references; those attachments are not uploaded.
 func (s *Server) uploadAttachments(ctx context.Context, r *request, body string) (string, error) {
 	urls := make([]string, len(r.Attachments))
+	used := make([]bool, len(r.Attachments))
+	for _, m := range rePlaceholder.FindAllStringSubmatch(body, -1) {
+		if i, err := strconv.Atoi(m[1]); err == nil && i < len(used) {
+			used[i] = true
+		}
+	}
 	for i, a := range r.Attachments {
+		if !used[i] {
+			continue
+		}
 		data, err := os.ReadFile(filepath.Join(s.attachmentDir(r.ID), strconv.Itoa(a.Idx)))
 		if err != nil {
 			return "", err
@@ -268,7 +291,7 @@ func (s *Server) uploadAttachments(ctx context.Context, r *request, body string)
 	}), nil
 }
 
-func (s *Server) runMerge(ctx context.Context, r *request) (string, Result) {
+func (s *Server) runMerge(ctx context.Context, r *request, p api.Payload) (string, Result) {
 	pr, err := s.gh.pull(ctx, r.RepoID, r.Payload.Number)
 	if err != nil {
 		return failed("read PR before merging: %v", err)
@@ -278,11 +301,11 @@ func (s *Server) runMerge(ctx context.Context, r *request) (string, Result) {
 		return failed("the PR was retargeted from %s to %s since the request; nothing was merged", r.Pinned.BaseRef, pr.Base.Ref)
 	}
 	in := map[string]any{"merge_method": r.Payload.Method, "sha": r.Pinned.HeadSHA}
-	if r.Payload.CommitTitle != "" {
-		in["commit_title"] = r.Payload.CommitTitle
+	if p.CommitTitle != "" {
+		in["commit_title"] = p.CommitTitle
 	}
-	if r.Payload.CommitMessage != "" {
-		in["commit_message"] = r.Payload.CommitMessage
+	if p.CommitMessage != "" {
+		in["commit_message"] = p.CommitMessage
 	}
 	var out struct {
 		SHA string `json:"sha"`

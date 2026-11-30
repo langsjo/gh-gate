@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS requests (
 	grant_id INTEGER NOT NULL DEFAULT 0,
 	reason TEXT NOT NULL DEFAULT '',
 	result TEXT NOT NULL DEFAULT '{}',
-	cleaned INTEGER NOT NULL DEFAULT 0
+	cleaned INTEGER NOT NULL DEFAULT 0,
+	edits TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS requests_state ON requests(state);
 CREATE TABLE IF NOT EXISTS attachments (
@@ -109,7 +110,31 @@ func openDB(path string) (*sql.DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
+	if err := addColumns(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("init schema: %w", err)
+	}
 	return db, nil
+}
+
+// addColumns adds columns that the schema defines but a database created from
+// an earlier schema lacks; CREATE TABLE IF NOT EXISTS leaves such tables as
+// they are.
+func addColumns(db *sql.DB) error {
+	for _, c := range []struct{ table, name, def string }{
+		{"requests", "edits", "TEXT NOT NULL DEFAULT '[]'"},
+	} {
+		var n int
+		if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.name).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			if _, err := db.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, c.table, c.name, c.def)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // Pinned holds server-derived facts fixed when a request becomes reviewable.
@@ -179,22 +204,44 @@ type request struct {
 	Reason         string
 	Result         Result
 	Attachments    []attachment
+	// Edits are the owner's changes to agent-written text, recorded at
+	// approval. Payload keeps what the agent submitted.
+	Edits []api.Edit
+}
+
+// approvedPayload returns the payload with the owner's edits applied.
+func (r *request) approvedPayload() api.Payload {
+	p := r.Payload
+	for _, e := range r.Edits {
+		v := e.Approved
+		switch e.Field {
+		case api.FieldTitle:
+			p.Title = &v
+		case api.FieldBody:
+			p.Body = &v
+		case api.FieldCommitTitle:
+			p.CommitTitle = v
+		case api.FieldCommitMessage:
+			p.CommitMessage = v
+		}
+	}
+	return p
 }
 
 const requestCols = `id, kind, state, requester_id, requester_label, caller_ip, thread, project, why, model,
 	repo, repo_id, payload, pinned, content_hash, revises, created_at, expires_at, finished_at, decided_by,
-	grant_id, reason, result`
+	grant_id, reason, result, edits`
 
 type scanner interface{ Scan(...any) error }
 
 func scanRequest(s scanner) (*request, error) {
 	var r request
-	var payload, pinned, result string
+	var payload, pinned, result, edits string
 	var created, expires, finished int64
 	err := s.Scan(&r.ID, &r.Kind, &r.State, &r.RequesterID, &r.RequesterLabel, &r.CallerIP,
 		&r.Fields.Thread, &r.Fields.Project, &r.Fields.Why, &r.Fields.Model,
 		&r.Repo, &r.RepoID, &payload, &pinned, &r.ContentHash, &r.Revises, &created, &expires, &finished,
-		&r.DecidedBy, &r.GrantID, &r.Reason, &result)
+		&r.DecidedBy, &r.GrantID, &r.Reason, &result, &edits)
 	if err != nil {
 		return nil, err
 	}
@@ -209,6 +256,9 @@ func scanRequest(s scanner) (*request, error) {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(result), &r.Result); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(edits), &r.Edits); err != nil {
 		return nil, err
 	}
 	return &r, nil

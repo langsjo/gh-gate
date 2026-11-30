@@ -9,6 +9,8 @@ import (
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
+
+	"github.com/langsjo/gh-gate/internal/textdiff"
 )
 
 type diffLine struct {
@@ -472,45 +474,15 @@ func tokenClass(t chroma.TokenType) string {
 
 // diffText returns a line diff of a and b.
 func diffText(a, b string) []diffLine {
-	al, bl := strings.Split(a, "\n"), strings.Split(b, "\n")
-	if len(al)*len(bl) > 4_000_000 {
-		var out []diffLine
-		for _, l := range al {
-			out = append(out, diffLine{Class: "del", Text: "-" + l})
-		}
-		for _, l := range bl {
-			out = append(out, diffLine{Class: "add", Text: "+" + l})
-		}
-		return out
-	}
-	// lcs[i][j] is the LCS length of al[i:] and bl[j:].
-	lcs := make([][]int, len(al)+1)
-	for i := range lcs {
-		lcs[i] = make([]int, len(bl)+1)
-	}
-	for i := len(al) - 1; i >= 0; i-- {
-		for j := len(bl) - 1; j >= 0; j-- {
-			if al[i] == bl[j] {
-				lcs[i][j] = lcs[i+1][j+1] + 1
-			} else {
-				lcs[i][j] = max(lcs[i+1][j], lcs[i][j+1])
-			}
-		}
-	}
-	var out []diffLine
-	i, j := 0, 0
-	for i < len(al) || j < len(bl) {
-		switch {
-		case i < len(al) && j < len(bl) && al[i] == bl[j]:
-			out = append(out, diffLine{Text: " " + al[i]})
-			i++
-			j++
-		case j < len(bl) && (i == len(al) || lcs[i][j+1] >= lcs[i+1][j]):
-			out = append(out, diffLine{Class: "add", Text: "+" + bl[j]})
-			j++
-		default:
-			out = append(out, diffLine{Class: "del", Text: "-" + al[i]})
-			i++
+	d := textdiff.Lines(a, b)
+	out := make([]diffLine, len(d))
+	for i, l := range d {
+		out[i].Text = string(rune(l.Op)) + l.Text
+		switch l.Op {
+		case textdiff.Delete:
+			out[i].Class = "del"
+		case textdiff.Insert:
+			out[i].Class = "add"
 		}
 	}
 	return out

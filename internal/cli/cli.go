@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/langsjo/gh-gate/internal/api"
+	"github.com/langsjo/gh-gate/internal/textdiff"
 )
 
 // ExitRefused is returned when the gate refuses to create a request.
@@ -478,6 +479,30 @@ func (c *cli) wait(id int64) error {
 }
 
 func (c *cli) describe(r *api.Request) {
+	c.describeState(r)
+	c.describeEdits(r.Edits)
+}
+
+// describeEdits prints the owner's changes as diffs from the submitted to the
+// approved text.
+func (c *cli) describeEdits(edits []api.Edit) {
+	if len(edits) == 0 {
+		return
+	}
+	out := c.stdout
+	fmt.Fprintln(out, "The owner edited this request before approving it. The approved text, not what you submitted, is what the gate sends to GitHub (- submitted, + approved):")
+	for _, e := range edits {
+		fmt.Fprintf(out, "%s:\n", e.Field)
+		d := textdiff.Unified(textdiff.Lines(e.Submitted, e.Approved), 3)
+		for _, l := range strings.SplitAfter(d, "\n") {
+			if l != "" {
+				fmt.Fprint(out, "  "+l)
+			}
+		}
+	}
+}
+
+func (c *cli) describeState(r *api.Request) {
 	out := c.stdout
 	switch r.State {
 	case api.StateDone, api.StateNoop:

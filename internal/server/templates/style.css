@@ -1761,3 +1761,26 @@ img.att, video.att {
     display: none;
   }
 }
+
+.edit-section {
+  margin: 0 0 16px;
+}
+
+.edit-fields {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.edit-fields > button[hidden] {
+  display: none;
+}
+
+.edit-fields .field-hint {
+  margin: 0;
+}
+
+.edit-fields input[type="text"] {
+  width: 100%;
+}

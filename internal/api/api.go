@@ -182,6 +182,24 @@ type Request struct {
 	GrantID int64       `json:"grant_id,omitempty"`
 	Grant   *GrantTerms `json:"grant,omitempty"`
 	Changed []string    `json:"changed,omitempty"`
+	// Text the owner edited before approving. The approved values are what
+	// the gate sends to GitHub.
+	Edits []Edit `json:"edits,omitempty"`
+}
+
+// Fields of a request the owner can edit before approving.
+const (
+	FieldTitle         = "title"
+	FieldBody          = "body"
+	FieldCommitTitle   = "commit_title"
+	FieldCommitMessage = "commit_message"
+)
+
+// Edit is a change the owner made to one text field before approving.
+type Edit struct {
+	Field     string `json:"field"`
+	Submitted string `json:"submitted"`
+	Approved  string `json:"approved"`
 }
 
 // Error is the JSON body of failed agent API calls.

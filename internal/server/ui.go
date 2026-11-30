@@ -348,6 +348,10 @@ func (s *Server) UIHandler() http.Handler {
 				return err
 			}
 		case r.PostFormValue("grant") == "on":
+			edits, err := parseEdits(req, r.PostForm)
+			if err != nil {
+				return err
+			}
 			terms := termsFor(req)
 			if terms == nil {
 				return errf(400, "no grant kind covers this request")
@@ -356,11 +360,15 @@ func (s *Server) UIHandler() http.Handler {
 				return err
 			}
 			bindFields(terms, r, req.Fields)
-			if _, err := s.approve(r.Context(), id, hash, terms); err != nil {
+			if _, err := s.approve(r.Context(), id, hash, terms, edits); err != nil {
 				return err
 			}
 		default:
-			if _, err := s.approve(r.Context(), id, hash, nil); err != nil {
+			edits, err := parseEdits(req, r.PostForm)
+			if err != nil {
+				return err
+			}
+			if _, err := s.approve(r.Context(), id, hash, nil, edits); err != nil {
 				return err
 			}
 		}
@@ -658,12 +666,28 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 	if err != nil {
 		return nil, err
 	}
-	data := map[string]any{"R": r, "Now": s.now()}
-	if r.Payload.Body != nil {
-		body := renderMarkdown(*r.Payload.Body, r.ID, r.Attachments)
+	// The page shows the request as approved, with the owner's edits applied;
+	// the Edits section shows what the agent submitted.
+	shown := *r
+	shown.Payload = r.approvedPayload()
+	data := map[string]any{"R": &shown, "Now": s.now()}
+	if b := shown.Payload.Body; b != nil {
+		body := renderMarkdown(*b, r.ID, r.Attachments)
 		data["Body"], data["BodyBlank"] = body, strings.TrimSpace(string(body)) == ""
-		data["BodyIncomplete"] = previewIncomplete(*r.Payload.Body)
+		data["BodyIncomplete"] = previewIncomplete(*b)
 	}
+	if r.State == api.StatePending {
+		data["Editable"] = editableFields(r)
+	}
+	type editView struct {
+		Field string
+		Diff  []diffLine
+	}
+	var edits []editView
+	for _, e := range r.Edits {
+		edits = append(edits, editView{e.Field, diffText(e.Submitted, e.Approved)})
+	}
+	data["Edits"] = edits
 	var atts []attachmentView
 	for _, a := range r.Attachments {
 		atts = append(atts, attachmentView{a, fmt.Sprintf("/attachments/%d/%d", r.ID, a.Idx), strings.HasPrefix(a.ContentType, "video/")})

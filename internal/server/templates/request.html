@@ -249,6 +249,15 @@
 {{- if not .At.IsZero}} at <span class="mono">{{time .At}}</span>{{end}}.
 {{- if .Choice}} The decision is final; the form below shows what was chosen.{{end -}}
 </p>{{end}}
+{{with $.Edits}}
+<h3>Edited by the owner before approval</h3>
+{{range .}}
+<details class="diff-section" open>
+<summary>{{.Field}}: submitted &rarr; approved</summary>
+{{template "diff" .Diff}}
+</details>
+{{end}}
+{{end}}
 {{if eq $r.Kind "grant"}}{{with $r.Payload.Grant}}{{$e := .}}{{if and $d $d.Grant}}{{$e = $d.Grant}}{{end}}
 <div class="decision-grid">
 {{if or $ro (not $.KeyInactive)}}
@@ -297,13 +306,32 @@
 </form>
 </div>
 {{end}}{{else}}
+{{$edit := and (not $ro) $.Editable}}
+{{if $edit}}
+<details class="diff-section edit-section">
+<summary>Edit before approving</summary>
+<div class="edit-fields">
+{{/* A disabled default button keeps Enter in a field from submitting the approval. */}}
+<button type="submit" form="approve-form" disabled hidden></button>
+<p class="field-hint">Changes apply to this request only, with either approve button. The agent is told what you changed.</p>
+{{range $.Editable}}
+<div class="field">
+<label for="{{.FormName}}">{{.Label}}</label>
+{{if .Multiline}}<textarea id="{{.FormName}}" name="{{.FormName}}" form="approve-form" rows="12" class="mono">
+{{.Value}}</textarea>{{else}}<input type="text" id="{{.FormName}}" name="{{.FormName}}" form="approve-form" value="{{.Value}}" class="mono">{{end}}
+{{with .Hint}}<span class="field-hint">{{.}}</span>{{end}}
+</div>
+{{end}}
+</div>
+</details>
+{{end}}
 <div class="decision-grid">
-<form{{if not $ro}} method="post" action="/requests/{{$r.ID}}/approve"{{end}} class="decision-card approve-card{{with $d}}{{if eq .Choice "approve" "auto"}} chosen{{else}} not-chosen{{end}}{{end}}">
+<form{{if not $ro}} id="approve-form" method="post" action="/requests/{{$r.ID}}/approve"{{end}} class="decision-card approve-card{{with $d}}{{if eq .Choice "approve" "auto"}} chosen{{else}} not-chosen{{end}}{{end}}">
 {{if not $ro}}<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
 <input type="hidden" name="hash" value="{{$r.ContentHash}}">{{end}}
 <h3>Approve request{{with $d}}{{if eq .Choice "approve" "auto"}} <span class="pill pill-approve">chosen</span>{{end}}{{end}}</h3>
-<p>Single-use approval bound to the exact content hash and pinned references shown above.</p>
-{{if not $ro}}<div class="decision-actions"><button class="btn-approve">Approve exactly as shown</button></div>{{end}}
+<p>Single-use approval bound to the exact content hash and pinned references shown above{{if $edit}}, with any changes made under "Edit before approving"{{end}}.</p>
+{{if not $ro}}<div class="decision-actions"><button class="btn-approve">{{if $edit}}Approve{{else}}Approve exactly as shown{{end}}</button></div>{{end}}
 </form>
 
 <form{{if not $ro}} method="post" action="/requests/{{$r.ID}}/deny"{{end}} class="decision-card deny-card{{with $d}}{{if eq .Choice "deny"}} chosen{{else}} not-chosen{{end}}{{end}}">
@@ -318,15 +346,13 @@
 </div>
 
 {{with $.Similar}}{{$t := .}}{{$dur := "4h"}}{{if $ro}}{{$dur = ""}}{{end}}{{if and $d $d.Grant}}{{$t = $d.Grant}}{{$dur = dur $d.Duration}}{{end}}
-<form{{if not $ro}} method="post" action="/requests/{{$r.ID}}/approve"{{end}} class="decision-card similar-card{{with $d}}{{if eq .Choice "similar"}} chosen{{else}} not-chosen{{end}}{{end}}">
-{{if not $ro}}<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
-<input type="hidden" name="hash" value="{{$r.ContentHash}}">
-<input type="hidden" name="grant" value="on">{{end}}
+{{/* Its fields belong to the approve form, so edits apply to this button too. */}}
+<div class="decision-card similar-card{{with $d}}{{if eq .Choice "similar"}} chosen{{else}} not-chosen{{end}}{{end}}">
 <h3>Approve and allow similar{{with $d}}{{if eq .Choice "similar"}} <span class="pill pill-accent">chosen</span>{{end}}{{end}}</h3>
 <div class="field">
 <label for="similar-duration">Grant duration</label>
 <div class="inline-controls">
-<input id="similar-duration" name="duration" value="{{$dur}}" size="10" class="mono" required{{if $ro}} disabled{{end}}>
+<input id="similar-duration" name="duration" value="{{$dur}}" size="10" class="mono"{{if $ro}} disabled{{else}} form="approve-form"{{end}}>
 {{if not $ro}}<span class="field-hint">e.g. 30m, 4h, 7d</span>{{end}}
 </div>
 </div>
@@ -334,13 +360,13 @@
 <div class="bindings-inset">
 <span class="bindings-inset-label">Also bind to (agent-written, untrusted)</span>
 <div class="check-group">
-<label class="check-item"><input type="checkbox" name="bind_thread"{{if $t.Thread}} checked{{end}}{{if $ro}} disabled{{end}}> thread "{{$r.Fields.Thread}}"</label>
-<label class="check-item"><input type="checkbox" name="bind_project"{{if $t.Project}} checked{{end}}{{if $ro}} disabled{{end}}> project "{{$r.Fields.Project}}"</label>
-<label class="check-item"><input type="checkbox" name="bind_model"{{if $t.Model}} checked{{end}}{{if $ro}} disabled{{end}}> model "{{$r.Fields.Model}}"</label>
+<label class="check-item"><input type="checkbox" name="bind_thread"{{if $t.Thread}} checked{{end}}{{if $ro}} disabled{{else}} form="approve-form"{{end}}> thread "{{$r.Fields.Thread}}"</label>
+<label class="check-item"><input type="checkbox" name="bind_project"{{if $t.Project}} checked{{end}}{{if $ro}} disabled{{else}} form="approve-form"{{end}}> project "{{$r.Fields.Project}}"</label>
+<label class="check-item"><input type="checkbox" name="bind_model"{{if $t.Model}} checked{{end}}{{if $ro}} disabled{{else}} form="approve-form"{{end}}> model "{{$r.Fields.Model}}"</label>
 </div>
 </div>
-{{if not $ro}}<div><button class="btn-primary">Approve and create grant</button></div>{{end}}
-</form>
+{{if not $ro}}<div><button class="btn-primary" form="approve-form" name="grant" value="on">Approve and create grant</button></div>{{end}}
+</div>
 {{end}}
 {{end}}
 </section>
