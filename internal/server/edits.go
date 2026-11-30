@@ -109,8 +109,12 @@ func (s *Server) editableFields(ctx context.Context, r *request) ([]editField, e
 			return nil, err
 		}
 		for _, c := range r.Pinned.Commits {
+			msg, ok := msgs[c]
+			if !ok {
+				continue
+			}
 			f := editField{Name: api.FieldMessage, Commit: c, Label: "Commit message", Multiline: true}
-			f.Value = f.normalize(msgs[c])
+			f.Value = f.normalize(msg)
 			pushed = append(pushed, f)
 		}
 		files, err := editableFiles(recv, r.Pinned.Base, r.Pinned.Peeled)
@@ -257,7 +261,9 @@ func catBatch(recv gitFn, oids []string) ([][]byte, error) {
 	return objs, nil
 }
 
-// commitMessages returns the raw messages of commits.
+// commitMessages returns the raw messages of commits. Commits whose message
+// is not UTF-8, or that declare another encoding, are left out: the editor
+// would show them garbled.
 func commitMessages(recv gitFn, commits []string) (map[string]string, error) {
 	objs, err := catBatch(recv, commits)
 	if err != nil {
@@ -265,13 +271,24 @@ func commitMessages(recv gitFn, commits []string) (map[string]string, error) {
 	}
 	msgs := make(map[string]string, len(commits))
 	for i, obj := range objs {
-		if j := bytes.Index(obj, []byte("\n\n")); j >= 0 {
-			msgs[commits[i]] = string(obj[j+2:])
-		} else {
-			msgs[commits[i]] = ""
+		header, msg, _ := bytes.Cut(obj, []byte("\n\n"))
+		if !utf8.Valid(msg) || !utf8Encoding(header) {
+			continue
 		}
+		msgs[commits[i]] = string(msg)
 	}
 	return msgs, nil
+}
+
+// utf8Encoding reports whether a commit header declares no encoding or UTF-8.
+func utf8Encoding(header []byte) bool {
+	for _, l := range bytes.Split(header, []byte("\n")) {
+		if enc, ok := bytes.CutPrefix(l, []byte("encoding ")); ok {
+			e := strings.ToLower(string(enc))
+			return e == "utf-8" || e == "utf8"
+		}
+	}
+	return true
 }
 
 // approvableEdits returns the owner's edits on an approve form, refusing
@@ -423,9 +440,10 @@ type requestedCheck struct {
 }
 
 // checkRequested compares a revision with the changes requested on prev.
-// A requested commit message counts as made when more incoming commits of
-// the revision carry it than of the denied request, so reordering or an
-// unrelated commit that already had the message does not count. A requested
+// Requested commit messages count as made when, for each message, the
+// revision has at least as many more incoming commits carrying it than the
+// denied request as the owner asked for, so reordering or an unrelated commit
+// that already had the message does not count. A requested
 // file counts as made when the revision's tip holds exactly that content as
 // a regular file.
 func (s *Server) checkRequested(ctx context.Context, prev, cur *request) []requestedCheck {
@@ -444,8 +462,10 @@ func (s *Server) checkRequested(ctx context.Context, prev, cur *request) []reque
 		switch {
 		case !r.pushes():
 			return whose + " pushes no commits"
-		case r.State == api.StateReserved || r.Pinned.Peeled == "":
+		case r.State == api.StateReserved:
 			return whose + " is waiting for its upload"
+		case r.Pinned.Peeled == "":
+			return whose + " ended before its upload"
 		}
 		if _, err := os.Stat(s.receiveDir(r.ID)); err != nil {
 			return "the objects " + whose + " pushed are no longer kept"
@@ -475,19 +495,27 @@ func (s *Server) checkRequested(ctx context.Context, prev, cur *request) []reque
 		}
 		return n
 	}
+	asked := map[string]int{}
+	for _, e := range prev.Edits {
+		if e.Field == api.FieldMessage {
+			asked[e.Edited]++
+		}
+	}
+	var curMsgs, prevMsgs []string
+	msgsWhy := ""
+	if len(asked) > 0 {
+		if curMsgs, msgsWhy = messages(cur, "the revision"); msgsWhy == "" {
+			prevMsgs, msgsWhy = messages(prev, "the denied request")
+		}
+	}
 	var out []requestedCheck
 	for _, e := range prev.Edits {
 		c := requestedCheck{Label: editName(e)}
 		switch e.Field {
 		case api.FieldMessage:
 			c.Label += ": " + firstLine(e.Edited)
-			curMsgs, why := messages(cur, "the revision")
-			if why == "" {
-				var prevMsgs []string
-				prevMsgs, why = messages(prev, "the denied request")
-				c.Done = why == "" && count(curMsgs, e.Edited) > count(prevMsgs, e.Edited)
-			}
-			c.Unknown = why
+			c.Unknown = msgsWhy
+			c.Done = msgsWhy == "" && count(curMsgs, e.Edited)-count(prevMsgs, e.Edited) >= asked[e.Edited]
 		case api.FieldFile:
 			if c.Unknown = objects(cur, "the revision"); c.Unknown != "" {
 				break

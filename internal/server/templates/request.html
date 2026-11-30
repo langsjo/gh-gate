@@ -155,6 +155,13 @@
 {{template "files" .}}
 </details>
 {{end}}
+{{with .OtherEdits}}
+<details class="diff-section" open>
+<summary>Commits and files past the end of the preview</summary>
+{{range .}}<details class="commit-edit{{if .Path}} file-edit{{end}}"><summary>{{if .Commit}}Edit message of <span class="mono">{{short .Commit}}</span>{{else}}Edit file <span class="mono">{{.Path}}</span>{{end}}</summary>{{template "editfield" .}}</details>
+{{end}}
+</details>
+{{end}}
 {{end}}
 
 {{if eq $r.Kind "pr-create"}}

@@ -721,9 +721,11 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 		data["Body"], data["BodyBlank"] = body, strings.TrimSpace(string(body)) == ""
 		data["BodyIncomplete"] = previewIncomplete(*b)
 	}
+	var fields []editField
 	var commitEdits, fileEdits map[string]*editField
 	if r.State == api.StatePending {
-		fields, err := s.editableFields(ctx, r)
+		var err error
+		fields, err = s.editableFields(ctx, r)
 		if err != nil {
 			return nil, err
 		}
@@ -764,7 +766,10 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 	if r.pushes() && r.Pinned.New != "" {
 		commits := patchFiles(s.showCommits(ctx, r.ID, r.Pinned.Commits, true))
 		for i := range commits {
-			commits[i].Edit = commitEdits[commits[i].SHA]
+			if ed := commitEdits[commits[i].SHA]; ed != nil {
+				commits[i].Edit = ed
+				delete(commitEdits, commits[i].SHA)
+			}
 		}
 		data["Commits"] = commits
 		data["Displaced"] = s.showCommits(ctx, r.ID, r.Pinned.Displaced, false)
@@ -782,6 +787,15 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 			}
 		}
 		data["NetDiff"] = net
+		// Editors whose commit or file is past the end of a truncated
+		// preview are listed on their own.
+		var other []editField
+		for _, f := range fields {
+			if f.Commit != "" && commitEdits[f.Commit] != nil || f.Path != "" && fileEdits[f.Path] != nil {
+				other = append(other, f)
+			}
+		}
+		data["OtherEdits"] = other
 		if r.Pinned.Tag && r.Pinned.New != r.Pinned.Peeled {
 			data["TagObject"] = s.tagObject(ctx, r.ID, r.Pinned.New)
 		}

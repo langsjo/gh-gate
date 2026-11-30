@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -9,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/langsjo/gh-gate/internal/api"
 	"github.com/langsjo/gh-gate/internal/cli"
@@ -572,5 +575,86 @@ func TestFileEditorsOnOddPaths(t *testing.T) {
 		if !strings.Contains(page, `<span class="diff-file-path">`+p+`</span>`) {
 			t.Errorf("no net diff section for %q", p)
 		}
+	}
+}
+
+func TestEditorsPastPreview(t *testing.T) {
+	e := newEnv(t)
+	commit(t, e.work, testName, testEmail, "a.txt", strings.Repeat("a long line of text\n", 3*maxPreview/20), "add a")
+	z := commit(t, e.work, testName, testEmail, "z.txt", "z\n", "add z")
+	id := e.submit("push", testRepo, "HEAD:main")
+	page := e.page(id)
+	if !strings.Contains(page, "past the end of the preview") {
+		t.Fatal("page lacks the editors past the preview")
+	}
+	for _, name := range []string{fileField("z.txt"), "edit_message_" + z} {
+		if n := strings.Count(page, `name="`+name+`"`); n != 1 {
+			t.Errorf("%s has %d editors", name, n)
+		}
+	}
+}
+
+func TestRequestedSameMessageTwice(t *testing.T) {
+	e := newEnv(t)
+	base := e.remoteTip("refs/heads/main")
+	c1 := commit(t, e.work, testName, testEmail, "a.txt", "a\n", "a")
+	c2 := commit(t, e.work, testName, testEmail, "b.txt", "b\n", "b")
+	id := e.submit("push", testRepo, "HEAD:main")
+	e.decide(id, "deny", url.Values{"edit_message_" + c1: {"Same"}, "edit_message_" + c2: {"Same"}})
+	revise := func(m1, m2 string) string {
+		run(t, e.work, "git", "reset", "-q", "--hard", base)
+		commit(t, e.work, testName, testEmail, "a.txt", "a\n", m1)
+		commit(t, e.work, testName, testEmail, "b.txt", "b\n", m2)
+		rev := e.submit("push", testRepo, "HEAD:main", "--revises", fmt.Sprint(id))
+		page := e.page(rev)
+		e.decide(rev, "deny", nil)
+		return page
+	}
+	if page := revise("Same", "b"); strings.Contains(page, `class="req-done"`) {
+		t.Fatal("one reword credited for two requested ones")
+	}
+	if page := revise("Same", "Same"); strings.Count(page, `class="req-done">made: message of commit`) != 2 {
+		t.Fatal("both rewords not credited")
+	}
+}
+
+func TestNonUTF8CommitMessage(t *testing.T) {
+	e := newEnv(t)
+	os.WriteFile(filepath.Join(e.work, "l.txt"), []byte("l\n"), 0o644)
+	msgFile := filepath.Join(t.TempDir(), "msg")
+	os.WriteFile(msgFile, []byte("caf\xe9\n"), 0o644)
+	run(t, e.work, "git", "add", "l.txt")
+	run(t, e.work, "git", "-c", "user.name="+testName, "-c", "user.email="+testEmail, "-c", "i18n.commitEncoding=ISO-8859-1", "commit", "-q", "-F", msgFile)
+	latin := run(t, e.work, "git", "rev-parse", "HEAD")
+	utf := commit(t, e.work, testName, testEmail, "u.txt", "u\n", "café")
+	page := e.page(e.submit("push", testRepo, "HEAD:main"))
+	if strings.Contains(page, `name="edit_message_`+latin+`"`) || !strings.Contains(page, `name="edit_message_`+utf+`"`) {
+		t.Fatal("wrong commit messages offered for editing")
+	}
+}
+
+func TestRequestedCheckOnRevisionWithoutUpload(t *testing.T) {
+	e := newEnv(t)
+	a := commit(t, e.work, testName, testEmail, "a.txt", "a\n", "a")
+	id := e.submit("push", testRepo, "HEAD:main")
+	e.decide(id, "deny", url.Values{"edit_message_" + a: {"Add a"}})
+	var body bytes.Buffer
+	json.NewEncoder(&body).Encode(api.CreateRequest{Kind: api.KindPush, Repo: testRepo, Revises: id,
+		Fields: api.Fields{Thread: "t", Project: "p", Why: "w", Model: "m"}, Payload: api.Payload{Ref: "refs/heads/main"}})
+	resp, err := e.http.Post(e.api.URL+"/api/requests", "application/json", &body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r api.Request
+	json.NewDecoder(resp.Body).Decode(&r)
+	resp.Body.Close()
+	if page := e.page(r.ID); !strings.Contains(page, "not checked (the revision is waiting for its upload)") {
+		t.Fatal("reserved revision not marked as waiting")
+	}
+	e.clock.Advance(e.cfg.ReservationExpiry + time.Minute)
+	e.srv.expire(t.Context())
+	mustState(t, e, r.ID, api.StateExpired)
+	if page := e.page(r.ID); !strings.Contains(page, "not checked (the revision ended before its upload)") {
+		t.Fatal("expired revision not marked as ended")
 	}
 }
