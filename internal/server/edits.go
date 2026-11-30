@@ -46,6 +46,12 @@ func (f editField) FormName() string {
 	return "edit_" + f.Name
 }
 
+// Approvable reports whether the gate can carry out an edit of the field.
+// Pushed commits are the agent's; the gate does not rewrite them.
+func (f editField) Approvable() bool { return approvableField(f.Name) }
+
+func approvableField(name string) bool { return name != api.FieldMessage && name != api.FieldFile }
+
 // Rows is the textarea height for the field.
 func (f editField) Rows() int {
 	switch f.Name {
@@ -85,30 +91,32 @@ func (s *Server) editableFields(ctx context.Context, r *request) ([]editField, e
 	if len(r.Attachments) > 0 {
 		body.Hint = "Attachments are referenced as " + api.AttachmentScheme + "N; removing a reference leaves that attachment unposted."
 	}
-	switch r.Kind {
-	case api.KindPush:
-		// A tag object names its commit, so nothing under a tag is offered
-		// for editing.
-		if r.Pinned.Tag || r.Pinned.Delete || r.Pinned.Peeled == "" {
-			return nil, nil
-		}
+	// A tag object names its commit, so nothing under a tag is offered for
+	// editing.
+	var pushed []editField
+	if r.pushes() && !r.Pinned.Tag && r.Pinned.Peeled != "" {
 		recv := s.recvGit(ctx, r, nil)
 		msgs, err := commitMessages(recv, r.Pinned.Commits)
 		if err != nil {
 			return nil, err
 		}
-		out := make([]editField, 0, len(r.Pinned.Commits))
 		for _, c := range r.Pinned.Commits {
 			f := editField{Name: api.FieldMessage, Commit: c, Label: "Commit message", Multiline: true}
 			f.Value = f.normalize(msgs[c])
-			out = append(out, f)
+			pushed = append(pushed, f)
 		}
 		files, err := editableFiles(recv, r.Pinned.Base, r.Pinned.Peeled)
 		if err != nil {
 			return nil, err
 		}
-		return append(out, files...), nil
-	case api.KindPRCreate, api.KindIssueCreate:
+		pushed = append(pushed, files...)
+	}
+	switch r.Kind {
+	case api.KindPush:
+		return pushed, nil
+	case api.KindPRCreate:
+		return append([]editField{title, body}, pushed...), nil
+	case api.KindIssueCreate:
 		return []editField{title, body}, nil
 	case api.KindPREdit:
 		var out []editField
@@ -231,10 +239,6 @@ func commitMessages(recv gitFn, commits []string) (map[string]string, error) {
 	return msgs, nil
 }
 
-// editsApprovable reports whether the gate can carry out r with the owner's
-// edits. Pushed commits are the agent's; the gate does not rewrite them.
-func editsApprovable(r *request) bool { return r.Kind != api.KindPush }
-
 // approvableEdits returns the owner's edits on an approve form, refusing
 // edits the gate cannot carry out.
 func (s *Server) approvableEdits(ctx context.Context, r *request, form url.Values) ([]api.Edit, error) {
@@ -242,8 +246,10 @@ func (s *Server) approvableEdits(ctx context.Context, r *request, form url.Value
 	if err != nil {
 		return nil, err
 	}
-	if len(edits) > 0 && !editsApprovable(r) {
-		return nil, errf(400, "the gate does not rewrite pushed commits: deny the request to send your edits to the agent, or clear them to approve")
+	for _, e := range edits {
+		if !approvableField(e.Field) {
+			return nil, errf(400, "the gate does not rewrite pushed commits, so %s cannot be approved: deny the request to send your edits to the agent, or clear them to approve", editName(e))
+		}
 	}
 	return edits, nil
 }
@@ -386,7 +392,7 @@ func (s *Server) checkRequested(ctx context.Context, prev, cur *request) []reque
 			c.Label += ": " + firstLine(e.Edited)
 			if msgs == nil {
 				msgs = map[string]bool{}
-				if cur.Kind == api.KindPush {
+				if cur.pushes() {
 					if m, err := commitMessages(s.recvGit(ctx, cur, nil), cur.Pinned.Commits); err == nil {
 						for _, v := range m {
 							msgs[editField{Name: api.FieldMessage}.normalize(v)] = true
@@ -396,7 +402,7 @@ func (s *Server) checkRequested(ctx context.Context, prev, cur *request) []reque
 			}
 			c.Done = msgs[e.Edited]
 		case api.FieldFile:
-			if cur.Kind == api.KindPush && cur.Pinned.Peeled != "" {
+			if cur.pushes() && cur.Pinned.Peeled != "" {
 				recv := s.recvGit(ctx, cur, nil)
 				want, err1 := recv(strings.NewReader(e.Edited), "hash-object", "--stdin")
 				got, err2 := recv(nil, "rev-parse", "--verify", "-q", cur.Pinned.Peeled+":"+e.Path)

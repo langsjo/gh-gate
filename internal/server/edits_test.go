@@ -367,3 +367,54 @@ func TestRequestChangesToFiles(t *testing.T) {
 		t.Fatalf("patch of a request without file changes: %d", code)
 	}
 }
+
+func TestEditsOnPRCreatePush(t *testing.T) {
+	e := newEnv(t)
+	run(t, e.work, "git", "checkout", "-q", "-b", "feature")
+	sha := commit(t, e.work, testName, testEmail, "f.txt", "f\n", "add f")
+	id := e.submit("pr", "create", testRepo, "--push", "--title", "Add f")
+	page := e.page(id)
+	for _, want := range []string{`name="edit_title"`, `name="edit_message_` + sha + `"`, `name="edit_file_f.txt"`} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("page lacks %q", want)
+		}
+	}
+	// Commit and file edits cannot be approved, even next to a title edit.
+	if code := e.decide(id, "approve", url.Values{"edit_title": {"Add F"}, "edit_message_" + sha: {"Add f"}}); code != http.StatusBadRequest {
+		t.Fatalf("approve with message edit: %d", code)
+	}
+	if code := e.decide(id, "deny", url.Values{"edit_message_" + sha: {"Add f"}, "edit_file_f.txt": {"F\r\n"}}); code != http.StatusSeeOther {
+		t.Fatalf("deny: %d", code)
+	}
+	code, out := e.wait(id)
+	if code != 1 || !strings.Contains(out, "  -add f\n  +Add f\n") || !strings.Contains(out, "  -f\n  +F\n") {
+		t.Fatalf("deny output: %d %s", code, out)
+	}
+	_, patch, _ := e.gate("patch", fmt.Sprint(id))
+	patchFile := filepath.Join(t.TempDir(), "p")
+	os.WriteFile(patchFile, []byte(patch), 0o644)
+	run(t, e.work, "git", "apply", patchFile)
+	run(t, e.work, "git", "-c", "user.name="+testName, "-c", "user.email="+testEmail, "commit", "-q", "-a", "--amend", "-m", "Add f")
+	tip := run(t, e.work, "git", "rev-parse", "HEAD")
+
+	rev := e.submit("pr", "create", testRepo, "--push", "--title", "Add f", "--revises", fmt.Sprint(id))
+	page = e.page(rev)
+	for _, want := range []string{"made: message of commit " + sha[:12] + ": Add f", "made: file f.txt"} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("revision page lacks %q", want)
+		}
+	}
+	// A title edit on the same request is approvable.
+	if code := e.decide(rev, "approve", url.Values{"edit_title": {"Add F"}}); code != http.StatusSeeOther {
+		t.Fatalf("approve: %d", code)
+	}
+	if code, out := e.wait(rev); code != 0 || !strings.Contains(out, "+Add F") {
+		t.Fatalf("approved revision: %d %s", code, out)
+	}
+	if title, _, _, _, _, ok := e.fake.PullState(testRepo, 1); !ok || title != "Add F" {
+		t.Fatalf("PR title %q", title)
+	}
+	if e.remoteTip("refs/heads/feature") != tip {
+		t.Fatal("branch not pushed")
+	}
+}

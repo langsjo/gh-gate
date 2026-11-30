@@ -1,17 +1,17 @@
 // Tracks the owner's edits on a pending request page: marks each edited field,
-// shows its diff against what the agent submitted, and offers revert. When
-// the gate cannot apply edits (pushed commits), the approve buttons are
-// disabled while anything is edited; the server refuses such approvals too.
+// shows its diff against what the agent submitted, and offers revert. Edits
+// the gate cannot apply (pushed commit messages and files) disable the
+// approve buttons; the server refuses such approvals too.
 "use strict";
 (() => {
   const form = document.getElementById("decide-form");
   const inputs = [...document.querySelectorAll("[data-edit-input]")];
   if (!form || inputs.length === 0) return;
-  const blockApprove = form.dataset.blockApprove === "true";
   const bar = document.querySelector("[data-edits-bar]");
   const count = bar && bar.querySelector("[data-edits-count]");
   const approveButtons = [...document.querySelectorAll("[data-approve]")];
   const denyButton = document.querySelector("[data-deny]");
+  const blockNote = document.querySelector("[data-block-note]");
 
   // Mirrors the server's comparison: CRLF is LF, and trailing blank lines of
   // commit messages do not count.
@@ -74,7 +74,7 @@
   }
 
   function update() {
-    let n = 0;
+    let n = 0, blocking = 0;
     for (const el of inputs) {
       const field = el.closest("[data-edit]");
       const on = edited(el);
@@ -85,6 +85,7 @@
       pre.hidden = !on;
       if (on) {
         n++;
+        if ("blocksApprove" in el.dataset) blocking++;
         renderDiff(pre, normalize(el, el.defaultValue), normalize(el, el.value));
       }
       // Marks the collapsed section that holds the field.
@@ -95,7 +96,8 @@
       bar.hidden = n === 0;
       count.textContent = n === 1 ? "1 field edited." : `${n} fields edited.`;
     }
-    if (blockApprove) for (const b of approveButtons) b.disabled = n > 0;
+    for (const b of approveButtons) b.disabled = blocking > 0;
+    if (blockNote) blockNote.hidden = blocking === 0;
     if (denyButton) denyButton.textContent = n > 0 ? "Deny and request changes" : "Deny";
   }
 

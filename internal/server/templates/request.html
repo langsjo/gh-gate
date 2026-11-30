@@ -2,7 +2,7 @@
 {{define "editfield"}}
 <div class="field edit-field" data-edit>
 <div class="edit-field-head"><label for="{{.FormName}}">{{.Label}}</label><span class="edit-badge" hidden>edited</span><button type="button" class="btn btn-sm edit-revert" hidden>Revert</button></div>
-{{if .Multiline}}<textarea id="{{.FormName}}" name="{{.FormName}}" form="decide-form" rows="{{.Rows}}" class="mono" data-edit-input{{if .Commit}} data-trim{{end}}{{if .Path}} wrap="off" spellcheck="false"{{end}}>
+{{if .Multiline}}<textarea id="{{.FormName}}" name="{{.FormName}}" form="decide-form" rows="{{.Rows}}" class="mono" data-edit-input{{if .Commit}} data-trim{{end}}{{if .Path}} wrap="off" spellcheck="false"{{end}}{{if not .Approvable}} data-blocks-approve{{end}}>
 {{.Value}}</textarea>{{else}}<input type="text" id="{{.FormName}}" name="{{.FormName}}" form="decide-form" value="{{.Value}}" class="mono" data-edit-input>{{end}}
 <pre class="edit-diff" hidden></pre>
 {{with .Hint}}<span class="field-hint">{{.}}</span>{{end}}
@@ -339,9 +339,8 @@
 </div>
 {{end}}{{else}}
 {{$can := and (not $ro) $.CanEdit}}
-{{$block := and $can (not $.EditsApprovable)}}
 {{if not $ro}}
-<form id="decide-form" method="post" action="/requests/{{$r.ID}}/approve" data-block-approve="{{$block}}">
+<form id="decide-form" method="post" action="/requests/{{$r.ID}}/approve">
 <input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
 <input type="hidden" name="hash" value="{{$r.ContentHash}}">
 {{/* A disabled default button keeps Enter in a field from submitting a decision. */}}
@@ -359,14 +358,14 @@
 {{end}}
 {{if $can}}
 <div class="edits-bar" data-edits-bar hidden>
-<span class="edits-bar-text"><strong data-edits-count></strong>{{if $block}} Approving is unavailable while you have edits: the gate does not rewrite pushed commits. Deny to send them to the agent as requested changes.{{end}}</span>
+<span class="edits-bar-text"><strong data-edits-count></strong><span data-block-note hidden> Approving is unavailable while commit messages or files are edited: the gate does not rewrite pushed commits. Deny to send your edits to the agent as requested changes.</span></span>
 <button type="button" class="btn btn-sm" data-clear-edits>Clear all edits</button>
 </div>
 {{end}}
 <div class="decision-grid">
 <div class="decision-card approve-card{{with $d}}{{if eq .Choice "approve" "auto"}} chosen{{else}} not-chosen{{end}}{{end}}">
 <h3>Approve request{{with $d}}{{if eq .Choice "approve" "auto"}} <span class="pill pill-approve">chosen</span>{{end}}{{end}}</h3>
-<p>Single-use approval bound to the exact content hash and pinned references shown above{{if and $can (not $block)}}, with any edits you make{{end}}.</p>
+<p>Single-use approval bound to the exact content hash and pinned references shown above{{if and $can $.Editable}}, with any edits you make under "Edit before deciding"{{end}}.</p>
 {{if not $ro}}<div class="decision-actions"><button class="btn-approve" form="decide-form" data-approve>{{if $can}}Approve{{else}}Approve exactly as shown{{end}}</button></div>{{end}}
 </div>
 

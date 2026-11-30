@@ -725,7 +725,7 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 				text = append(text, f)
 			}
 		}
-		data["Editable"], data["CanEdit"], data["EditsApprovable"] = text, len(fields) > 0, editsApprovable(r)
+		data["Editable"], data["CanEdit"] = text, len(fields) > 0
 	}
 	type editView struct {
 		Field string
