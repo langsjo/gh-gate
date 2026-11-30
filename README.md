@@ -49,8 +49,9 @@ Components:
   record GitHub's answer (timeout, crash), the request ends as `unknown` and is
   never retried automatically.
 - The owner can edit the agent-written text on the request page: titles and
-  bodies of PRs, issues and comments, merge commit titles and messages, and,
-  on pushes, commit messages and the content of changed text files. Approving
+  bodies of PRs, issues and comments, whether a new PR is a draft, merge commit
+  titles and messages, and, on pushes, commit messages and the content of
+  changed text files. Approving
   applies the edits to that request only; the gate does not rewrite pushed
   commits, so a push with edits can only be denied. Denying sends the edits to
   the agent as requested changes, file changes as a patch (`gh-gate patch

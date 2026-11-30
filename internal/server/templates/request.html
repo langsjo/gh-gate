@@ -2,7 +2,10 @@
 {{define "editfield"}}
 <div class="field edit-field" data-edit>
 <div class="edit-field-head"><label for="{{.FormName}}">{{.Label}}</label><span class="edit-badge" hidden>edited</span><button type="button" class="btn btn-sm edit-revert" hidden>Revert</button></div>
-{{if .Multiline}}<textarea id="{{.FormName}}" name="{{.FormName}}" form="decide-form" rows="{{.Rows}}" class="mono" data-edit-input{{if .Commit}} data-trim{{end}}{{if .Path}} wrap="off" spellcheck="false"{{end}}{{if not .Approvable}} data-blocks-approve{{end}}>
+{{if .Checkbox}}<input type="hidden" name="{{.FormName}}" value="false" form="decide-form"><label class="check-item"><input type="checkbox" id="{{.FormName}}" name="{{.FormName}}" value="true" form="decide-form" data-edit-input{{if eq .Value "true"}} checked{{end}}> open the pull request as a draft</label>
+{{else if .Path}}<div class="code-editor"><pre class="code-gutter mono" aria-hidden="true" data-gutter>{{.LineNumbers}}</pre><textarea id="{{.FormName}}" name="{{.FormName}}" form="decide-form" rows="{{.Rows}}" class="mono" data-edit-input wrap="off" spellcheck="false" data-blocks-approve>
+{{.Value}}</textarea></div>
+{{else if .Multiline}}<textarea id="{{.FormName}}" name="{{.FormName}}" form="decide-form" rows="{{.Rows}}" class="mono" data-edit-input{{if .Commit}} data-trim{{end}}{{if not .Approvable}} data-blocks-approve{{end}}>
 {{.Value}}</textarea>{{else}}<input type="text" id="{{.FormName}}" name="{{.FormName}}" form="decide-form" value="{{.Value}}" class="mono" data-edit-input>{{end}}
 <pre class="edit-diff" hidden></pre>
 {{with .Hint}}<span class="field-hint">{{.}}</span>{{end}}
@@ -10,14 +13,26 @@
 {{end}}
 {{define "files"}}{{range .}}
 {{with .Header}}<div class="diff-commit-head">{{template "diff" .}}</div>{{end}}
-{{with .Edit}}<details class="commit-edit"><summary>Edit message</summary>{{template "editfield" .}}</details>{{end}}
-{{range .Files}}
-<details class="diff-file"{{if not .Collapsed}} open{{end}}>
+{{template "filelist" .Files}}
+{{end}}{{end}}
+{{define "filelist"}}{{range .}}
+<details class="diff-file"{{if not (or .Collapsed .Closed)}} open{{end}}>
 <summary><span class="diff-file-path">{{with .OldPath}}{{.}} &rarr; {{end}}{{.Path}}</span>{{with .Status}}<span class="diff-file-tag">{{.}}</span>{{end}}{{if .Binary}}<span class="diff-file-tag">binary</span>{{end}}<span class="diff-file-stat"><span class="diff-stat-add">+{{.Add}}</span> <span class="diff-stat-del">&minus;{{.Del}}</span></span>{{with .Collapsed}}<span class="diff-file-note">collapsed: {{.}}</span>{{end}}</summary>
 {{with .Edit}}<details class="commit-edit file-edit"><summary>Edit file</summary>{{template "editfield" .}}</details>{{end}}
 {{with .Lines}}{{template "diff" .}}{{end}}
 </details>
-{{end}}
+{{end}}{{end}}
+{{define "commits"}}{{range .}}
+<details class="diff-commit">
+<summary><span class="diff-commit-title">{{.Title}}</span>{{if .Files}}<span class="diff-file-stat">{{len .Files}} {{if eq (len .Files) 1}}file{{else}}files{{end}} <span class="diff-stat-add">+{{.Add}}</span> <span class="diff-stat-del">&minus;{{.Del}}</span></span>{{end}}</summary>
+<div class="diff-commit-inner">
+{{with .Body}}<pre class="commit-body">{{.}}</pre>{{end}}
+{{with .Edit}}<details class="commit-edit"><summary>Edit message</summary>{{template "editfield" .}}</details>{{end}}
+{{with .Stat}}<pre class="commit-stat">{{range .}}{{.}}
+{{end}}</pre>{{end}}
+{{template "filelist" .Files}}
+</div>
+</details>
 {{end}}{{end}}
 {{define "content"}}
 {{$r := .R}}
@@ -125,45 +140,6 @@
 </section>
 {{end}}
 
-{{if $r.Payload.Ref}}
-<h2>{{if eq $r.Kind "pr-create"}}Push the head branch to{{else}}Push to{{end}} <span class="mono">{{$r.Payload.Ref}}</span></h2>
-{{if eq $r.Kind "pr-create"}}<p class="field-hint">Approval pushes this branch, then creates the pull request below. If the push fails, no pull request is created.</p>{{end}}
-<dl class="meta-strip">
-<div><dt>Current tip (lease)</dt><dd class="sha">{{if $r.Pinned.Old}}{{$r.Pinned.Old}}{{else}}<span class="muted">(ref does not exist)</span>{{end}}</dd></div>
-{{if $r.Pinned.New}}<div><dt>New object</dt><dd class="sha">{{$r.Pinned.New}}{{if ne $r.Pinned.New $r.Pinned.Peeled}}<br><span class="muted">tag object; commit {{$r.Pinned.Peeled}}</span>{{end}}</dd></div>{{end}}
-{{if $r.Pinned.Base}}<div><dt>Net diff base</dt><dd class="sha">{{$r.Pinned.Base}}</dd></div>{{end}}
-</dl>
-{{if eq $r.State "reserved"}}<p class="warn">Waiting for the upload.</p>{{end}}
-{{with .TagObject}}
-<div class="raw-md"><details open><summary>Tag object, published with the tag</summary><pre>{{.}}</pre></details></div>
-{{end}}
-{{with .Displaced}}
-<details class="diff-section displaced" open>
-<summary>Displaced commits ({{len $r.Pinned.Displaced}})</summary>
-{{template "files" (patch .)}}
-</details>
-{{end}}
-{{with .Commits}}
-<details class="diff-section" open>
-<summary>Incoming commits ({{len $r.Pinned.Commits}})</summary>
-{{template "files" .}}
-</details>
-{{end}}
-{{with .NetDiff}}
-<details class="diff-section" open>
-<summary>Net diff</summary>
-{{template "files" .}}
-</details>
-{{end}}
-{{with .OtherEdits}}
-<details class="diff-section" open>
-<summary>Commits and files past the end of the preview</summary>
-{{range .}}<details class="commit-edit{{if .Path}} file-edit{{end}}"><summary>{{if .Commit}}Edit message of <span class="mono">{{short .Commit}}</span>{{else}}Edit file <span class="mono">{{.Path}}</span>{{end}}</summary>{{template "editfield" .}}</details>
-{{end}}
-</details>
-{{end}}
-{{end}}
-
 {{if eq $r.Kind "pr-create"}}
 <h2>Create pull request</h2>
 <dl class="meta-strip">
@@ -259,6 +235,45 @@
 </div>
 {{end}}
 </div>
+{{end}}
+
+{{if $r.Payload.Ref}}
+<h2>{{if eq $r.Kind "pr-create"}}Push the head branch to{{else}}Push to{{end}} <span class="mono">{{$r.Payload.Ref}}</span></h2>
+{{if eq $r.Kind "pr-create"}}<p class="field-hint">Approval pushes this branch, then creates the pull request above. If the push fails, no pull request is created.</p>{{end}}
+<dl class="meta-strip">
+<div><dt>Current tip (lease)</dt><dd class="sha">{{if $r.Pinned.Old}}{{$r.Pinned.Old}}{{else}}<span class="muted">(ref does not exist)</span>{{end}}</dd></div>
+{{if $r.Pinned.New}}<div><dt>New object</dt><dd class="sha">{{$r.Pinned.New}}{{if ne $r.Pinned.New $r.Pinned.Peeled}}<br><span class="muted">tag object; commit {{$r.Pinned.Peeled}}</span>{{end}}</dd></div>{{end}}
+{{if $r.Pinned.Base}}<div><dt>Net diff base</dt><dd class="sha">{{$r.Pinned.Base}}</dd></div>{{end}}
+</dl>
+{{if eq $r.State "reserved"}}<p class="warn">Waiting for the upload.</p>{{end}}
+{{with .TagObject}}
+<div class="raw-md"><details open><summary>Tag object, published with the tag</summary><pre>{{.}}</pre></details></div>
+{{end}}
+{{with .NetDiff}}
+<details class="diff-section" open>
+<summary>Net diff</summary>
+{{template "files" .}}
+</details>
+{{end}}
+{{with .Commits}}
+<details class="diff-section">
+<summary>Incoming commits ({{len $r.Pinned.Commits}})</summary>
+{{template "commits" .}}
+</details>
+{{end}}
+{{with .Displaced}}
+<details class="diff-section displaced" open>
+<summary>Displaced commits ({{len $r.Pinned.Displaced}})</summary>
+{{template "commits" .}}
+</details>
+{{end}}
+{{with .OtherEdits}}
+<details class="diff-section" open>
+<summary>Commits and files past the end of the preview</summary>
+{{range .}}<details class="commit-edit{{if .Path}} file-edit{{end}}"><summary>{{if .Commit}}Edit message of <span class="mono">{{short .Commit}}</span>{{else}}Edit file <span class="mono">{{.Path}}</span>{{end}}</summary>{{template "editfield" .}}</details>
+{{end}}
+</details>
+{{end}}
 {{end}}
 
 {{if eq $r.Kind "grant"}}{{with $r.Payload.Grant}}

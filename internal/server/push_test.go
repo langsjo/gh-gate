@@ -284,7 +284,7 @@ func TestForceWithLease(t *testing.T) {
 	if !r.Pinned.Force || len(r.Pinned.Displaced) != 2 || r.Pinned.Old != moved {
 		t.Fatalf("pinned %+v", r.Pinned)
 	}
-	if page := e.page(id); !strings.Contains(page, "Force update") || !strings.Contains(page, "Displaced commits (2)") {
+	if page := e.page(id); !strings.Contains(page, "Force update") || !strings.Contains(page, "Displaced commits (2)") || !strings.Contains(page, `<pre class="commit-stat">`) || !strings.Contains(page, " g.txt | 1 +") {
 		t.Fatal("force banner or displaced commits missing")
 	}
 	e.approve(id)

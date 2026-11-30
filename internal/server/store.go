@@ -232,6 +232,9 @@ func (r *request) approvedPayload() api.Payload {
 			p.CommitTitle = v
 		case api.FieldCommitMessage:
 			p.CommitMessage = v
+		case api.FieldDraft:
+			draft := v == "true"
+			p.Draft = &draft
 		}
 	}
 	return p

@@ -197,6 +197,7 @@ const (
 	FieldBody          = "body"
 	FieldCommitTitle   = "commit_title"
 	FieldCommitMessage = "commit_message"
+	FieldDraft         = "draft"   // "true" or "false"
 	FieldMessage       = "message" // message of a pushed commit
 	FieldFile          = "file"    // content of a file at the pushed commit
 )

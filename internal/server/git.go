@@ -483,9 +483,12 @@ func (s *Server) showCommits(ctx context.Context, id int64, commits []string, pa
 	if len(commits) == 0 {
 		return ""
 	}
-	args := []string{"show", "--no-color", "--stat", "--format=commit %H%nAuthor:    %an <%ae>%nCommitter: %cn <%ce>%nDate:      %ad%n%n%w(0,4,4)%B"}
+	// The message is indented, so no line of it reads as a diff header.
+	args := []string{"show", "--no-color", "--format=commit %H%n%w(0,4,4)%B"}
 	if patch {
 		args = append(args, "--patch")
+	} else {
+		args = append(args, "--stat")
 	}
 	out, err := s.git(ctx, s.receiveDir(id), nil, nil, append(args, commits...)...)
 	if err != nil {

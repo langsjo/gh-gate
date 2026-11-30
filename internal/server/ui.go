@@ -70,7 +70,6 @@ func (s *Server) templates() map[string]*template.Template {
 			}
 			return t.Local().Format("2006-01-02 15:04:05")
 		},
-		"patch":    patchFiles,
 		"textdiff": diffText,
 		"deref": func(p *string) string {
 			if p == nil {
@@ -766,13 +765,18 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 	if r.pushes() && r.Pinned.New != "" {
 		commits := patchFiles(s.showCommits(ctx, r.ID, r.Pinned.Commits, true))
 		for i := range commits {
+			for j := range commits[i].Files {
+				commits[i].Files[j].Closed = true
+			}
 			if ed := commitEdits[commits[i].SHA]; ed != nil {
 				commits[i].Edit = ed
 				delete(commitEdits, commits[i].SHA)
 			}
 		}
 		data["Commits"] = commits
-		data["Displaced"] = s.showCommits(ctx, r.ID, r.Pinned.Displaced, false)
+		if len(r.Pinned.Displaced) > 0 {
+			data["Displaced"] = patchFiles(s.showCommits(ctx, r.ID, r.Pinned.Displaced, false))
+		}
 		net := patchFiles(s.netDiff(ctx, r.ID, r.Pinned.Base, r.Pinned.Peeled))
 		for i := range net {
 			for j := range net[i].Files {

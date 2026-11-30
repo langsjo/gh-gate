@@ -1891,3 +1891,106 @@ details.has-edits > summary::after {
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+.diff-commit {
+  border-bottom: 2px solid var(--border-strong);
+}
+
+.diff-commit:last-child {
+  border-bottom: none;
+}
+
+.diff-commit > summary {
+  padding: 9px 14px;
+  background: var(--surface);
+  font-size: 13px;
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.diff-commit > summary::-webkit-details-marker {
+  display: none;
+}
+
+.diff-commit > summary::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid var(--ink-muted);
+  border-bottom: 1.5px solid var(--ink-muted);
+  transform: rotate(-45deg);
+  transition: transform 0.12s ease;
+  flex-shrink: 0;
+}
+
+.diff-commit[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+.diff-commit[open] > summary {
+  border-bottom: 1px solid var(--border);
+}
+
+.diff-commit.has-edits > summary {
+  background: var(--warn-soft);
+}
+
+.diff-commit-title {
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.diff-commit-inner > .commit-edit {
+  margin-top: 10px;
+}
+
+.commit-body,
+.commit-stat {
+  margin: 0;
+  padding: 10px 14px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--border);
+}
+
+.commit-stat {
+  white-space: pre;
+  overflow-x: auto;
+  color: var(--ink-secondary);
+}
+
+.code-editor {
+  display: flex;
+  align-items: stretch;
+}
+
+.code-gutter {
+  margin: 0;
+  padding: 7px 8px;
+  min-width: 3ch;
+  font-size: 13.5px;
+  line-height: 1.4;
+  text-align: right;
+  color: var(--ink-muted);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-strong);
+  border-right: none;
+  border-radius: var(--radius) 0 0 var(--radius);
+  overflow: hidden;
+  user-select: none;
+  white-space: pre;
+}
+
+.code-editor textarea {
+  flex: 1;
+  min-width: 0;
+  border-radius: 0 var(--radius) var(--radius) 0;
+  resize: none;
+}

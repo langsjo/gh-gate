@@ -520,6 +520,9 @@ func (c *cli) describeEdits(r *api.Request) {
 		case api.FieldMessage:
 			messages = true
 			fmt.Fprintf(out, "message of commit %s:\n", e.Commit)
+		case api.FieldDraft:
+			fmt.Fprintf(out, "draft: %s, not %s\n", e.Edited, e.Submitted)
+			continue
 		default:
 			fmt.Fprintf(out, "%s:\n", e.Field)
 		}

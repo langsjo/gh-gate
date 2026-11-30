@@ -35,6 +35,7 @@ type editField struct {
 	Label     string
 	Value     string // as submitted by the agent
 	Multiline bool
+	Checkbox  bool // Value is "true" or "false"
 	Hint      string
 }
 
@@ -63,9 +64,23 @@ func (f editField) Rows() int {
 	case api.FieldMessage:
 		return 6
 	case api.FieldFile:
-		return 24
+		return min(max(strings.Count(f.Value, "\n")+1, 6), 24)
 	}
 	return 12
+}
+
+// LineNumbers is the gutter text of a file editor.
+func (f editField) LineNumbers() string {
+	n := strings.Count(f.Value, "\n") + 1
+	if strings.HasSuffix(f.Value, "\n") {
+		n--
+	}
+	var sb strings.Builder
+	for i := 1; i <= max(n, 1); i++ {
+		sb.WriteString(strconv.Itoa(i))
+		sb.WriteByte('\n')
+	}
+	return sb.String()
 }
 
 // normalize maps a value to the form it is compared in. Browsers submit
@@ -96,6 +111,7 @@ func (s *Server) editableFields(ctx context.Context, r *request) ([]editField, e
 		return *v
 	}
 	title := editField{Name: api.FieldTitle, Label: "Title", Value: str(p.Title)}
+	draft := editField{Name: api.FieldDraft, Label: "Draft", Value: strconv.FormatBool(p.Draft != nil && *p.Draft), Checkbox: true}
 	body := editField{Name: api.FieldBody, Label: "Body (Markdown)", Value: str(p.Body), Multiline: true}
 	if len(r.Attachments) > 0 {
 		body.Hint = "Attachments are referenced as " + api.AttachmentScheme + "N; removing a reference leaves that attachment unposted."
@@ -128,7 +144,7 @@ func (s *Server) editableFields(ctx context.Context, r *request) ([]editField, e
 	case api.KindPush:
 		return pushed, nil
 	case api.KindPRCreate:
-		return append([]editField{title, body}, pushed...), nil
+		return append([]editField{title, body, draft}, pushed...), nil
 	case api.KindIssueCreate:
 		return []editField{title, body}, nil
 	case api.KindPREdit:
@@ -343,11 +359,19 @@ func (s *Server) parseEdits(ctx context.Context, r *request, form url.Values) ([
 		if !ok || len(vs) == 0 {
 			continue
 		}
+		raw := vs[0]
+		if f.Checkbox {
+			// An unchecked box submits only the hidden "false" before it.
+			raw = vs[len(vs)-1]
+			if raw != "true" && raw != "false" {
+				return nil, errf(400, "%s must be true or false", f.Name)
+			}
+		}
 		// Browsers never submit line breaks from single-line inputs.
-		if !f.Multiline && strings.ContainsAny(vs[0], "\r\n") {
+		if !f.Multiline && strings.ContainsAny(raw, "\r\n") {
 			return nil, errf(400, "%s must be a single line", f.Name)
 		}
-		v := f.normalize(vs[0])
+		v := f.normalize(raw)
 		if v == f.normalize(f.Value) {
 			continue
 		}
@@ -567,6 +591,8 @@ func (s *Server) checkRequested(ctx context.Context, prev, cur *request) []reque
 			// A PR edit without a body leaves the body as it is.
 			c.Done = !(cur.Kind == api.KindPREdit && cur.Payload.Body == nil) && norm(e.Field, str(cur.Payload.Body)) == e.Edited
 		// A rebase merge makes no merge commit to carry them.
+		case api.FieldDraft:
+			c.Done = strconv.FormatBool(cur.Payload.Draft != nil && *cur.Payload.Draft) == e.Edited
 		case api.FieldCommitTitle:
 			c.Done = cur.Payload.Method != "rebase" && cur.Payload.CommitTitle == e.Edited
 		case api.FieldCommitMessage:

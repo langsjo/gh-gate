@@ -218,3 +218,14 @@ func TestPatchFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestCommitHeader(t *testing.T) {
+	h := []diffLine{{Text: "commit aaaa"}, {Text: "    Title"}, {Text: ""}, {Text: "    Body one"}, {Text: "    "}, {Text: "    Body two"}, {Text: ""}, {Text: " a.txt | 2 +-"}, {Text: " 1 file changed"}}
+	title, body, stat := commitHeader(h)
+	if title != "Title" || body != "Body one\n\nBody two" || len(stat) != 2 || stat[0] != " a.txt | 2 +-" {
+		t.Fatalf("%q %q %q", title, body, stat)
+	}
+	if title, _, _ := commitHeader([]diffLine{{Text: "commit aaaa"}, {Text: ""}}); title != "(no message)" {
+		t.Fatalf("empty message title %q", title)
+	}
+}

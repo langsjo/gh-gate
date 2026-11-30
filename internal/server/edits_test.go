@@ -31,6 +31,7 @@ func TestOwnerEditsPRCreate(t *testing.T) {
 		{"edit_title": {"  "}},
 		{"edit_title": {"nul\x00"}},
 		{"edit_body": {"![x](gh-gate-attachment:0)"}},
+		{"edit_draft": {"false", "maybe"}},
 	} {
 		if code := e.decide(id, "approve", bad); code != http.StatusBadRequest {
 			t.Fatalf("edit %v: status %d", bad, code)
@@ -39,24 +40,25 @@ func TestOwnerEditsPRCreate(t *testing.T) {
 	mustState(t, e, id, "pending")
 
 	// Browsers send textarea line breaks as CRLF.
-	if code := e.decide(id, "approve", url.Values{"edit_title": {"Add the feature"}, "edit_body": {"line one\r\nline 2\r\nline three"}}); code != http.StatusSeeOther {
+	// A checked draft box submits the hidden "false" and then "true".
+	if code := e.decide(id, "approve", url.Values{"edit_title": {"Add the feature"}, "edit_body": {"line one\r\nline 2\r\nline three"}, "edit_draft": {"false", "true"}}); code != http.StatusSeeOther {
 		t.Fatalf("approve: %d", code)
 	}
 	code, out := e.wait(id)
 	if code != 0 {
 		t.Fatalf("wait: %d %s", code, out)
 	}
-	for _, want := range []string{"The owner edited this request", "title:\n  @@ -1 +1 @@\n  -Add feature\n  +Add the feature\n",
+	for _, want := range []string{"The owner edited this request", "title:\n  @@ -1 +1 @@\n  -Add feature\n  +Add the feature\n", "draft: true, not false\n",
 		"body:\n  @@ -1,3 +1,3 @@\n   line one\n  -line two\n  +line 2\n   line three\n"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("wait output lacks %q:\n%s", want, out)
 		}
 	}
-	if title, body, _, _, _, _ := e.fake.PullState(testRepo, 1); title != "Add the feature" || body != "line one\nline 2\nline three" {
-		t.Fatalf("posted %q %q", title, body)
+	if title, body, _, draft, _, _ := e.fake.PullState(testRepo, 1); title != "Add the feature" || body != "line one\nline 2\nline three" || !draft {
+		t.Fatalf("posted %q %q draft %v", title, body, draft)
 	}
 	r := e.request(id)
-	if *r.Payload.Title != "Add feature" || len(r.Edits) != 2 {
+	if *r.Payload.Title != "Add feature" || len(r.Edits) != 3 {
 		t.Fatalf("stored payload %q, edits %+v", *r.Payload.Title, r.Edits)
 	}
 	page = e.page(id)
@@ -721,5 +723,46 @@ func TestRequestedCheckOnRevisionWithoutUpload(t *testing.T) {
 	mustState(t, e, r.ID, api.StateExpired)
 	if page := e.page(r.ID); !strings.Contains(page, "not checked (the revision ended before its upload)") {
 		t.Fatal("expired revision not marked as ended")
+	}
+}
+
+func TestPRCreatePushLayout(t *testing.T) {
+	e := newEnv(t)
+	run(t, e.work, "git", "checkout", "-q", "-b", "feature")
+	commit(t, e.work, testName, testEmail, "a.txt", "a\nb\n", "Add a\n\nWhy a is needed.")
+	commit(t, e.work, testName, testEmail, "b.txt", "b\n", "Add b")
+	id := e.submit("pr", "create", testRepo, "--push", "--title", "Add a and b", "--body", "PR body text", "--draft")
+	page := e.page(id)
+	order := []string{"Create pull request", "PR body text", "Push the head branch", "Net diff", "Incoming commits (2)"}
+	for i := 1; i < len(order); i++ {
+		if a, b := strings.Index(page, order[i-1]), strings.Index(page, order[i]); a < 0 || b < 0 || a > b {
+			t.Fatalf("%q does not come before %q", order[i-1], order[i])
+		}
+	}
+	for _, want := range []string{
+		"<details class=\"diff-section\">\n<summary>Incoming commits (2)",
+		`<span class="diff-commit-title">Add a</span>`,
+		`<pre class="commit-body">Why a is needed.</pre>`,
+		`data-gutter>1
+2
+</pre>`,
+		`value="true" form="decide-form" data-edit-input checked> open the pull request as a draft`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("page lacks %q", want)
+		}
+	}
+	if strings.Contains(page, "Author:") || strings.Contains(page, "Committer:") {
+		t.Fatal("page shows commit metadata")
+	}
+	// Clearing the draft box is an approvable edit.
+	if code := e.decide(id, "approve", url.Values{"edit_draft": {"false"}}); code != http.StatusSeeOther {
+		t.Fatalf("approve: %d", code)
+	}
+	if code, out := e.wait(id); code != 0 || !strings.Contains(out, "draft: false, not true") {
+		t.Fatalf("wait: %d %s", code, out)
+	}
+	if _, _, _, draft, _, _ := e.fake.PullState(testRepo, 1); draft {
+		t.Fatal("PR opened as a draft")
 	}
 }

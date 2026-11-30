@@ -21,7 +21,22 @@
     if (el.tagName === "INPUT") v = v.replace(/\n/g, "");
     return "trim" in el.dataset ? v.replace(/[ \t\n]+$/, "") : v;
   };
-  const edited = (el) => normalize(el, el.value) !== normalize(el, el.defaultValue);
+  const isBox = (el) => el.type === "checkbox";
+  const edited = (el) => isBox(el) ? el.checked !== el.defaultChecked : normalize(el, el.value) !== normalize(el, el.defaultValue);
+  const revert = (el) => { if (isBox(el)) el.checked = el.defaultChecked; else el.value = el.defaultValue; };
+
+  // Line numbers of file editors, counted as the server counts them.
+  const lineNumbers = (v) => {
+    let n = v.split("\n").length;
+    if (v.endsWith("\n")) n--;
+    return Array.from({ length: Math.max(n, 1) }, (_, i) => i + 1).join("\n") + "\n";
+  };
+  for (const g of document.querySelectorAll("[data-gutter]")) {
+    const ta = g.parentElement.querySelector("textarea");
+    const sync = () => { g.scrollTop = ta.scrollTop; };
+    ta.addEventListener("input", () => { g.textContent = lineNumbers(ta.value); sync(); });
+    ta.addEventListener("scroll", sync);
+  }
 
   // Line diff with up to `context` unchanged lines around each change.
   function lineDiff(a, b, context) {
@@ -84,15 +99,16 @@
       field.querySelector(".edit-badge").hidden = !on;
       field.querySelector(".edit-revert").hidden = !on;
       const pre = field.querySelector(".edit-diff");
-      pre.hidden = !on;
+      pre.hidden = !on || isBox(el);
       if (on) {
         n++;
         if ("blocksApprove" in el.dataset) blocking++;
-        renderDiff(pre, normalize(el, el.defaultValue), normalize(el, el.value));
+        if (!isBox(el)) renderDiff(pre, normalize(el, el.defaultValue), normalize(el, el.value));
       }
-      // Marks the collapsed section that holds the field.
-      const holder = field.closest("details");
-      if (holder) holder.classList.toggle("has-edits", [...holder.querySelectorAll("[data-edit-input]")].some(edited));
+      // Marks the collapsible sections that hold the field.
+      for (let d = field.closest("details"); d; d = d.parentElement.closest("details")) {
+        d.classList.toggle("has-edits", [...d.querySelectorAll("[data-edit-input]")].some(edited));
+      }
     }
     if (bar) {
       bar.hidden = n === 0;
@@ -104,15 +120,19 @@
   }
 
   for (const el of inputs) {
-    el.addEventListener("input", update);
+    el.addEventListener(isBox(el) ? "change" : "input", update);
     el.closest("[data-edit]").querySelector(".edit-revert").addEventListener("click", () => {
-      el.value = el.defaultValue;
+      revert(el);
+      el.dispatchEvent(new Event("input"));
       update();
     });
   }
   if (bar) {
     bar.querySelector("[data-clear-edits]").addEventListener("click", () => {
-      for (const el of inputs) el.value = el.defaultValue;
+      for (const el of inputs) {
+        revert(el);
+        el.dispatchEvent(new Event("input"));
+      }
       update();
     });
   }
@@ -121,6 +141,8 @@
   form.addEventListener("formdata", (e) => {
     for (const el of inputs) if (!edited(el)) e.formData.delete(el.name);
   });
+  // Restored values on reload need their line numbers.
+  for (const g of document.querySelectorAll("[data-gutter]")) g.parentElement.querySelector("textarea").dispatchEvent(new Event("input"));
 
   // Browsers may restore edited values on reload; show those fields.
   update();

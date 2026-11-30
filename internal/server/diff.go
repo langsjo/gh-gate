@@ -122,7 +122,12 @@ func patchLines(s string) []diffLine {
 type diffCommit struct {
 	SHA    string // empty for git diff output
 	Header []diffLine
-	Files  []diffFile
+	// For commits: the message, split into its first line and the rest,
+	// and the --stat lines when the output has no patch.
+	Title, Body string
+	Stat        []string
+	Add, Del    int // over all files
+	Files       []diffFile
 	// Edit is the commit's message as an editable field, on pending pushes.
 	Edit *editField
 }
@@ -136,6 +141,7 @@ type diffFile struct {
 	Add, Del  int
 	Lines     []diffLine
 	Collapsed string // why the file starts collapsed; empty when it starts open
+	Closed    bool   // starts collapsed without a note
 	// Edit is the file's content as an editable field, on pending pushes.
 	Edit *editField
 }
@@ -195,8 +201,13 @@ func patchFiles(s string) []diffCommit {
 		f.Lines = append(f.Lines, l)
 	}
 	for i := range out {
+		c := &out[i]
+		if c.SHA != "" {
+			c.Title, c.Body, c.Stat = commitHeader(c.Header)
+		}
 		for j := range out[i].Files {
 			f := &out[i].Files[j]
+			c.Add, c.Del = c.Add+f.Add, c.Del+f.Del
 			switch {
 			case strings.HasPrefix(f.Path, ".github/workflows/"):
 			case lockfiles[path.Base(f.Path)]:
@@ -207,6 +218,31 @@ func patchFiles(s string) []diffCommit {
 		}
 	}
 	return out
+}
+
+// commitHeader splits the header of a commit in showCommits output: the
+// "commit" line, the message indented by four spaces, and --stat lines.
+func commitHeader(h []diffLine) (title, body string, stat []string) {
+	var msg []string
+	i := 1
+	for ; i < len(h); i++ {
+		l := h[i].Text
+		if l != "" && !strings.HasPrefix(l, "    ") {
+			break
+		}
+		msg = append(msg, strings.TrimPrefix(l, "    "))
+	}
+	for ; i < len(h); i++ {
+		if h[i].Text != "" {
+			stat = append(stat, h[i].Text)
+		}
+	}
+	m := strings.Trim(strings.Join(msg, "\n"), "\n")
+	title, body, _ = strings.Cut(m, "\n")
+	if title == "" {
+		title = "(no message)"
+	}
+	return title, strings.Trim(body, "\n"), stat
 }
 
 // fileHeaderLine records what an extended header line says about f and
