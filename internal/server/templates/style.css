@@ -1883,6 +1883,10 @@ details.has-edits > summary::after {
   color: var(--danger-ink);
 }
 
+.req-unknown {
+  color: var(--ink-muted);
+}
+
 .decision-card button:disabled {
   opacity: 0.45;
   cursor: not-allowed;

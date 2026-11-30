@@ -258,7 +258,7 @@ func TestRequestChangesToCommitMessages(t *testing.T) {
 	run(t, e.work, "git", "-c", "user.name="+testName, "-c", "user.email="+testEmail, "commit", "-q", "--amend", "-m", "Add b", "-m", "body text")
 	tip := run(t, e.work, "git", "rev-parse", "HEAD")
 	rev := e.submit("push", testRepo, "HEAD:main", "--revises", fmt.Sprint(id))
-	if page := e.page(rev); !strings.Contains(page, "made: message of commit "+c2[:12]+": Add b") {
+	if page := e.page(rev); !strings.Contains(page, `class="req-done">made: message of commit `+c2[:12]+": Add b") {
 		t.Fatal("revision page does not confirm the reworded message")
 	}
 	// Unchanged fields, as browsers submit them, do not block approval.
@@ -354,7 +354,7 @@ func TestRequestChangesToFiles(t *testing.T) {
 	run(t, e.work, "git", "-c", "user.name="+testName, "-c", "user.email="+testEmail, "commit", "-q", "-am", "apply requested changes")
 	rev := e.submit("push", testRepo, "HEAD:main", "--revises", fmt.Sprint(id))
 	page = e.page(rev)
-	for _, want := range []string{"made: file a.txt", "made: file crlf.txt"} {
+	for _, want := range []string{`class="req-done">made: file a.txt`, `class="req-done">made: file crlf.txt`} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("revision page lacks %q", want)
 		}
@@ -402,7 +402,7 @@ func TestEditsOnPRCreatePush(t *testing.T) {
 
 	rev := e.submit("pr", "create", testRepo, "--push", "--title", "Add f", "--revises", fmt.Sprint(id))
 	page = e.page(rev)
-	for _, want := range []string{"made: message of commit " + sha[:12] + ": Add f", "made: file f.txt"} {
+	for _, want := range []string{`class="req-done">made: message of commit ` + sha[:12] + ": Add f", `class="req-done">made: file f.txt`} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("revision page lacks %q", want)
 		}
@@ -499,5 +499,57 @@ func TestRequestedChangesNeedSameTarget(t *testing.T) {
 	rev = e.submit("pr", "edit", testRepo, "3", "--title", "T2", "--revises", fmt.Sprint(id))
 	if page := e.page(rev); !strings.Contains(page, "not made: body") {
 		t.Fatal("omitted body counted as the requested change")
+	}
+}
+
+func TestRequestedChangeChecks(t *testing.T) {
+	e := newEnv(t)
+	a := commit(t, e.work, testName, testEmail, "a.txt", "a\n", "add a")
+	commit(t, e.work, testName, testEmail, "b.txt", "b\n", "Fix timeout")
+	id := e.submit("push", testRepo, "HEAD:main")
+	// A single-line field posted with a line break is refused.
+	if code := e.decide(id, "deny", url.Values{"edit_message_" + a: {"Fix timeout"}, "edit_title": {"x\ny"}}); code != http.StatusSeeOther {
+		t.Fatalf("deny: %d", code)
+	}
+	// Another commit already carrying the requested message does not make
+	// the change.
+	rev := e.submit("push", testRepo, "HEAD:main", "--revises", fmt.Sprint(id))
+	if page := e.page(rev); !strings.Contains(page, `class="req-missing">not made: message of commit `+a[:12]) {
+		t.Fatal("unrelated commit credited with the reword")
+	}
+	// Once the decided revision's objects are cleaned up, the check is
+	// unavailable.
+	e.decide(rev, "deny", nil)
+	os.RemoveAll(e.srv.receiveDir(rev))
+	if page := e.page(rev); !strings.Contains(page, `class="req-unknown">unavailable`) {
+		t.Fatal("check after cleanup not marked unavailable")
+	}
+
+	e.pushBranch("feature")
+	e.pushBranch("release")
+	pr := e.submit("pr", "create", testRepo, "--base", "main", "--head", "feature", "--title", "T")
+	e.decide(pr, "deny", url.Values{"edit_title": {"Better"}})
+	// A revision with another base is a different target.
+	rev = e.submit("pr", "create", testRepo, "--base", "release", "--head", "feature", "--title", "Better", "--revises", fmt.Sprint(pr))
+	if page := e.page(rev); strings.Contains(page, "Changes requested on") {
+		t.Fatal("revision with another base checked against the requested changes")
+	}
+	// Single-line fields refuse line breaks from non-browser posts.
+	if code := e.decide(rev, "approve", url.Values{"edit_title": {"x\ny"}}); code != http.StatusBadRequest {
+		t.Fatalf("multi-line title edit: %d", code)
+	}
+}
+
+func TestFileEditorPlacedOnce(t *testing.T) {
+	e := newEnv(t)
+	commit(t, e.work, testName, testEmail, "bar", "bar\n", "add bar")
+	commit(t, e.work, testName, testEmail, "foo b/bar", "foo\n", "add foo b/bar")
+	run(t, e.work, "git", "push", "-q", "origin", "HEAD:refs/heads/main")
+	commit(t, e.work, testName, testEmail, "bar", "bar 2\n", "change bar")
+	run(t, e.work, "chmod", "+x", "foo b/bar")
+	run(t, e.work, "git", "-c", "user.name="+testName, "-c", "user.email="+testEmail, "commit", "-q", "-am", "make foo b/bar executable")
+	id := e.submit("push", testRepo, "HEAD:main")
+	if n := strings.Count(e.page(id), `name="`+fileField("bar")+`"`); n != 1 {
+		t.Fatalf("bar has %d editors", n)
 	}
 }

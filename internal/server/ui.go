@@ -767,10 +767,15 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 		net := patchFiles(s.netDiff(ctx, r.ID, r.Pinned.Base, r.Pinned.Peeled))
 		for i := range net {
 			for j := range net[i].Files {
+				f := &net[i].Files[j]
 				// A type change shows as a deletion and an addition of one
-				// path; the editor goes with the addition.
-				if net[i].Files[j].Status != "deleted" {
-					net[i].Files[j].Edit = fileEdits[net[i].Files[j].Path]
+				// path; the editor goes with the addition. Each editor is
+				// placed once: a path containing " b/" can make a later
+				// header parse as an earlier file's path, and git lists the
+				// real file first.
+				if ed := fileEdits[f.Path]; ed != nil && f.Status != "deleted" {
+					f.Edit = ed
+					delete(fileEdits, f.Path)
 				}
 			}
 		}

@@ -106,7 +106,7 @@
 <div class="requested-checks">
 <h4>Changes requested on #{{$r.Revises}}</h4>
 <ul>
-{{range .}}<li class="{{if .Done}}req-done{{else}}req-missing{{end}}">{{if .Done}}made{{else}}not made{{end}}: {{.Label}}</li>{{end}}
+{{range .}}<li class="{{if .Unknown}}req-unknown{{else if .Done}}req-done{{else}}req-missing{{end}}">{{if .Unknown}}unavailable, the pushed objects are no longer kept{{else if .Done}}made{{else}}not made{{end}}: {{.Label}}</li>{{end}}
 </ul>
 </div>
 {{end}}

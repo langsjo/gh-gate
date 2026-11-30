@@ -759,8 +759,11 @@ func (c *cli) prCreate(args []string) error {
 		return usageError("--force applies only with --push")
 	}
 	if *head == "" {
-		branch, err := gitOutput("symbolic-ref", "--short", "-q", "HEAD")
-		if err != nil || branch == "" {
+		// The full ref, since --short abbreviates to heads/<name> when a tag
+		// shares the branch's name.
+		ref, err := gitOutput("symbolic-ref", "-q", "HEAD")
+		branch, ok := strings.CutPrefix(ref, "refs/heads/")
+		if err != nil || !ok || branch == "" {
 			return usageError("not on a branch; check out the head branch or name it with --head")
 		}
 		*head = branch

@@ -234,3 +234,14 @@ func TestPRCreateHeadForms(t *testing.T) {
 		t.Fatalf("request %s %+v %+v", r.State, r.Payload, r.Pinned)
 	}
 }
+
+func TestPRCreateHeadWithSameNamedTag(t *testing.T) {
+	e := newEnv(t)
+	run(t, e.work, "git", "checkout", "-q", "-b", "feature")
+	commit(t, e.work, testName, testEmail, "f.txt", "f\n", "add f")
+	run(t, e.work, "git", "tag", "feature")
+	id := e.submit("pr", "create", testRepo, "--push", "--title", "T")
+	if r := e.request(id); r.Payload.Head != "feature" || r.Payload.Ref != "refs/heads/feature" {
+		t.Fatalf("payload %+v", r.Payload)
+	}
+}

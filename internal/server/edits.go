@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -302,6 +303,10 @@ func (s *Server) parseEdits(ctx context.Context, r *request, form url.Values) ([
 		if !ok || len(vs) == 0 {
 			continue
 		}
+		// Browsers never submit line breaks from single-line inputs.
+		if !f.Multiline && strings.ContainsAny(vs[0], "\r\n") {
+			return nil, errf(400, "%s must be a single line", f.Name)
+		}
 		v := f.normalize(vs[0])
 		if v == f.normalize(f.Value) {
 			continue
@@ -309,9 +314,6 @@ func (s *Server) parseEdits(ctx context.Context, r *request, form url.Values) ([
 		name := editName(api.Edit{Field: f.Name, Commit: f.Commit, Path: f.Path})
 		if strings.Contains(v, "\x00") {
 			return nil, errf(400, "%s contains NUL", name)
-		}
-		if !f.Multiline && strings.ContainsAny(v, "\r\n") {
-			return nil, errf(400, "%s must be a single line", name)
 		}
 		switch {
 		case f.Name == api.FieldTitle && strings.TrimSpace(v) == "":
@@ -413,61 +415,84 @@ func shortSHA(sha string) string {
 }
 
 // requestedCheck says whether a revision made one change the owner asked
-// for when denying the request it revises.
+// for when denying the request it revises. Unknown is set when the
+// revision's pushed objects are no longer kept, so the change cannot be
+// checked.
 type requestedCheck struct {
-	Label string
-	Done  bool
+	Label   string
+	Done    bool
+	Unknown bool
 }
 
 // checkRequested compares a revision with the changes requested on prev.
-// A requested commit message counts as made when any incoming commit of the
-// revision carries it, and a requested file when the revision's tip holds
-// exactly that content.
+// A requested commit message is matched against the commit in the same
+// position when both requests push the same number of commits, and against
+// any incoming commit otherwise. A requested file counts as made when the
+// revision's tip holds exactly that content as a regular file.
 func (s *Server) checkRequested(ctx context.Context, prev, cur *request) []requestedCheck {
 	if prev.State != api.StateDenied || len(prev.Edits) == 0 || !sameTarget(prev, cur) {
 		return nil
 	}
-	var msgs map[string]bool
 	str := func(v *string) string {
 		if v == nil {
 			return ""
 		}
 		return *v
 	}
+	norm := func(field, v string) string { return editField{Name: field, Multiline: true}.normalize(v) }
+	pushed := cur.pushes() && cur.Pinned.Peeled != ""
+	if pushed {
+		if _, err := os.Stat(s.receiveDir(cur.ID)); err != nil {
+			pushed = false
+		}
+	}
+	var msgs map[string]string // commit -> normalized message
 	var out []requestedCheck
 	for _, e := range prev.Edits {
 		c := requestedCheck{Label: editName(e)}
 		switch e.Field {
 		case api.FieldMessage:
 			c.Label += ": " + firstLine(e.Edited)
+			if !pushed {
+				c.Unknown = true
+				break
+			}
 			if msgs == nil {
-				msgs = map[string]bool{}
-				if cur.pushes() {
-					if m, err := commitMessages(s.recvGit(ctx, cur, nil), cur.Pinned.Commits); err == nil {
-						for _, v := range m {
-							msgs[editField{Name: api.FieldMessage}.normalize(v)] = true
-						}
-					}
+				m, err := commitMessages(s.recvGit(ctx, cur, nil), cur.Pinned.Commits)
+				if err != nil {
+					c.Unknown = true
+					break
+				}
+				msgs = map[string]string{}
+				for k, v := range m {
+					msgs[k] = norm(api.FieldMessage, v)
 				}
 			}
-			c.Done = msgs[e.Edited]
-		case api.FieldFile:
-			if cur.pushes() && cur.Pinned.Peeled != "" {
-				recv := s.recvGit(ctx, cur, nil)
-				want, err := recv(strings.NewReader(e.Edited), "hash-object", "--stdin")
-				_, got := regularFile(recv, cur.Pinned.Peeled, e.Path)
-				c.Done = err == nil && got != "" && strings.TrimSpace(string(want)) == got
+			if i := slices.Index(prev.Pinned.Commits, e.Commit); i >= 0 && len(prev.Pinned.Commits) == len(cur.Pinned.Commits) {
+				c.Done = msgs[cur.Pinned.Commits[i]] == e.Edited
+			} else {
+				for _, v := range msgs {
+					c.Done = c.Done || v == e.Edited
+				}
 			}
+		case api.FieldFile:
+			if !pushed {
+				c.Unknown = true
+				break
+			}
+			recv := s.recvGit(ctx, cur, nil)
+			want, err := recv(strings.NewReader(e.Edited), "hash-object", "--stdin")
+			_, got := regularFile(recv, cur.Pinned.Peeled, e.Path)
+			c.Done = err == nil && got != "" && strings.TrimSpace(string(want)) == got
 		case api.FieldTitle:
 			c.Done = str(cur.Payload.Title) == e.Edited
 		case api.FieldBody:
 			// A PR edit without a body leaves the body as it is.
-			c.Done = !(cur.Kind == api.KindPREdit && cur.Payload.Body == nil) &&
-				strings.ReplaceAll(str(cur.Payload.Body), "\r\n", "\n") == e.Edited
+			c.Done = !(cur.Kind == api.KindPREdit && cur.Payload.Body == nil) && norm(e.Field, str(cur.Payload.Body)) == e.Edited
 		case api.FieldCommitTitle:
 			c.Done = cur.Payload.CommitTitle == e.Edited
 		case api.FieldCommitMessage:
-			c.Done = strings.ReplaceAll(cur.Payload.CommitMessage, "\r\n", "\n") == e.Edited
+			c.Done = norm(e.Field, cur.Payload.CommitMessage) == e.Edited
 		}
 		out = append(out, c)
 	}
@@ -484,7 +509,7 @@ func sameTarget(a, b *request) bool {
 	case api.KindPush:
 		return a.Payload.Ref == b.Payload.Ref
 	case api.KindPRCreate:
-		return a.Payload.Head == b.Payload.Head
+		return a.Payload.Head == b.Payload.Head && a.Payload.Base != nil && b.Payload.Base != nil && *a.Payload.Base == *b.Payload.Base
 	case api.KindIssueCreate:
 		return true
 	}
