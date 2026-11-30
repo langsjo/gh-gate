@@ -273,6 +273,12 @@ func (s *Server) create(ctx context.Context, who identity, cr *api.CreateRequest
 	if p.Body != nil && strings.Contains(*p.Body, "\x00") {
 		return nil, errf(400, "body contains NUL")
 	}
+	if p.Title != nil && strings.ContainsAny(*p.Title, "\r\n\x00") {
+		return nil, errf(400, "title must be a single line")
+	}
+	if strings.ContainsAny(p.CommitTitle, "\r\n\x00") || strings.Contains(p.CommitMessage, "\x00") {
+		return nil, errf(400, "commit title must be a single line, and the commit message cannot contain NUL")
+	}
 	if bodyKinds(cr.Kind) {
 		if err := checkPlaceholders(p.Body, len(ups)); err != nil {
 			return nil, err

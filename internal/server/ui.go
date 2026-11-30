@@ -219,7 +219,17 @@ func (s *Server) UIHandler() http.Handler {
 				return
 			}
 			if r.Method == "POST" {
-				r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+				// Decisions may carry edited files.
+				r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
+				if err := r.ParseForm(); err != nil {
+					var tooLarge *http.MaxBytesError
+					if errors.As(err, &tooLarge) {
+						http.Error(w, "the form is too large", http.StatusRequestEntityTooLarge)
+					} else {
+						http.Error(w, "invalid form", http.StatusBadRequest)
+					}
+					return
+				}
 				if subtle.ConstantTimeCompare([]byte(r.PostFormValue("csrf")), []byte(sess.CSRF)) != 1 {
 					http.Error(w, "invalid CSRF token", 403)
 					return
@@ -757,7 +767,11 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 		net := patchFiles(s.netDiff(ctx, r.ID, r.Pinned.Base, r.Pinned.Peeled))
 		for i := range net {
 			for j := range net[i].Files {
-				net[i].Files[j].Edit = fileEdits[net[i].Files[j].Path]
+				// A type change shows as a deletion and an addition of one
+				// path; the editor goes with the addition.
+				if net[i].Files[j].Status != "deleted" {
+					net[i].Files[j].Edit = fileEdits[net[i].Files[j].Path]
+				}
 			}
 		}
 		data["NetDiff"] = net

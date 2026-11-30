@@ -164,7 +164,7 @@
 <div><dt>Draft</dt><dd>{{if $r.Payload.Draft}}{{if deref_bool $r.Payload.Draft}}yes{{else}}no{{end}}{{else}}no{{end}}</dd></div>
 <div><dt>Base</dt><dd><span class="mono">{{deref $r.Payload.Base}}</span><br><span class="muted mono">{{$r.Pinned.BaseSHA}}</span> <span class="field-hint">(for information; GitHub uses the live tip)</span></dd></div>
 {{if $r.Payload.Ref}}
-<div><dt>Head</dt><dd><span class="mono">{{$r.Payload.Head}}</span><br><span class="muted mono">{{if $r.Pinned.HeadSHA}}{{$r.Pinned.HeadSHA}}{{else}}waiting for the upload{{end}}</span> <span class="field-hint">(pushed by this request)</span></dd></div>
+<div><dt>Head</dt><dd><span class="mono">{{$r.Payload.Head}}</span><br><span class="muted mono">{{if $r.Pinned.HeadSHA}}{{$r.Pinned.HeadSHA}}{{else}}waiting for the upload{{end}}</span> <span class="field-hint">(pushed by this request; GitHub opens the PR from the branch's tip at that moment, and the outcome notes it if another push landed in between)</span></dd></div>
 {{else}}
 <div><dt>Head</dt><dd><span class="mono">{{$r.Payload.Head}}</span><br><span class="muted mono">{{if $r.Pinned.HeadSHA}}{{$r.Pinned.HeadSHA}}{{else}}unknown{{end}}</span> <span class="field-hint">(for information; GitHub uses the live tip)</span></dd></div>
 {{end}}

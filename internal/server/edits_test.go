@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/langsjo/gh-gate/internal/api"
+	"github.com/langsjo/gh-gate/internal/cli"
 )
 
 func TestOwnerEditsPRCreate(t *testing.T) {
@@ -23,7 +26,7 @@ func TestOwnerEditsPRCreate(t *testing.T) {
 
 	for _, bad := range []url.Values{
 		{"edit_title": {"  "}},
-		{"edit_title": {"two\nlines"}},
+		{"edit_title": {"nul\x00"}},
 		{"edit_body": {"![x](gh-gate-attachment:0)"}},
 	} {
 		if code := e.decide(id, "approve", bad); code != http.StatusBadRequest {
@@ -316,11 +319,11 @@ func TestRequestChangesToFiles(t *testing.T) {
 	id := e.submit("push", testRepo, "HEAD:main")
 	page := e.page(id)
 	for name, want := range map[string]bool{"a.txt": true, "crlf.txt": true, "bin.dat": false, "big.txt": false} {
-		if got := strings.Contains(page, `name="edit_file_`+name+`"`); got != want {
+		if got := strings.Contains(page, `name="`+fileField(name)+`"`); got != want {
 			t.Errorf("%s offered for editing: %v", name, got)
 		}
 	}
-	edited := url.Values{"edit_file_a.txt": {"one\r\n2\r\nthree\r\n"}, "edit_file_crlf.txt": {"x\r\nY\r\n"}}
+	edited := url.Values{fileField("a.txt"): {"one\r\n2\r\nthree\r\n"}, fileField("crlf.txt"): {"x\r\nY\r\n"}}
 	if code := e.decide(id, "approve", edited); code != http.StatusBadRequest {
 		t.Fatalf("approve with file edits: %d", code)
 	}
@@ -357,7 +360,7 @@ func TestRequestChangesToFiles(t *testing.T) {
 		}
 	}
 	// Unchanged contents, as browsers submit them, do not block approval.
-	if code := e.decide(rev, "approve", url.Values{"edit_file_a.txt": {"one\r\n2\r\nthree\r\n"}}); code != http.StatusSeeOther {
+	if code := e.decide(rev, "approve", url.Values{fileField("a.txt"): {"one\r\n2\r\nthree\r\n"}}); code != http.StatusSeeOther {
 		t.Fatalf("approve revision: %d", code)
 	}
 	if code, out := e.wait(rev); code != 0 {
@@ -374,7 +377,7 @@ func TestEditsOnPRCreatePush(t *testing.T) {
 	sha := commit(t, e.work, testName, testEmail, "f.txt", "f\n", "add f")
 	id := e.submit("pr", "create", testRepo, "--push", "--title", "Add f")
 	page := e.page(id)
-	for _, want := range []string{`name="edit_title"`, `name="edit_message_` + sha + `"`, `name="edit_file_f.txt"`} {
+	for _, want := range []string{`name="edit_title"`, `name="edit_message_` + sha + `"`, `name="` + fileField("f.txt") + `"`} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("page lacks %q", want)
 		}
@@ -383,7 +386,7 @@ func TestEditsOnPRCreatePush(t *testing.T) {
 	if code := e.decide(id, "approve", url.Values{"edit_title": {"Add F"}, "edit_message_" + sha: {"Add f"}}); code != http.StatusBadRequest {
 		t.Fatalf("approve with message edit: %d", code)
 	}
-	if code := e.decide(id, "deny", url.Values{"edit_message_" + sha: {"Add f"}, "edit_file_f.txt": {"F\r\n"}}); code != http.StatusSeeOther {
+	if code := e.decide(id, "deny", url.Values{"edit_message_" + sha: {"Add f"}, fileField("f.txt"): {"F\r\n"}}); code != http.StatusSeeOther {
 		t.Fatalf("deny: %d", code)
 	}
 	code, out := e.wait(id)
@@ -416,5 +419,85 @@ func TestEditsOnPRCreatePush(t *testing.T) {
 	}
 	if e.remoteTip("refs/heads/feature") != tip {
 		t.Fatal("branch not pushed")
+	}
+}
+
+// fileField is the decision-form field that edits path.
+func fileField(path string) string {
+	return editField{Name: api.FieldFile, Path: path}.FormName()
+}
+
+func TestEditEdgeCases(t *testing.T) {
+	e := newEnv(t)
+	// Titles must be single lines, so a browser cannot turn a stripped line
+	// break into an owner edit.
+	code, _, errs := e.gate(append([]string{"issue", "create", testRepo, "--title", "two\nlines"}, e.fields...)...)
+	if code != cli.ExitRefused || !strings.Contains(errs, "single line") {
+		t.Fatalf("multi-line title: %d %s", code, errs)
+	}
+
+	run(t, e.work, "ln", "-s", "target", "link")
+	run(t, e.work, "git", "add", "link")
+	run(t, e.work, "git", "-c", "user.name="+testName, "-c", "user.email="+testEmail, "commit", "-q", "-m", "add link")
+	run(t, e.work, "git", "push", "-q", "origin", "HEAD:refs/heads/main")
+	os.WriteFile(filepath.Join(e.work, ":(top)odd"), []byte("odd\n"), 0o644)
+	run(t, e.work, "git", "add", "--", ":(literal):(top)odd")
+	run(t, e.work, "git", "-c", "user.name="+testName, "-c", "user.email="+testEmail, "commit", "-q", "-m", "add odd")
+	commit(t, e.work, testName, testEmail, "mixed.txt", "a\r\nb\n", "add mixed")
+	// The symlink becomes a regular file: git diff shows a deletion and an
+	// addition of one path.
+	run(t, e.work, "rm", "link")
+	commit(t, e.work, testName, testEmail, "link", "now a file\n", "replace link")
+	id := e.submit("push", testRepo, "HEAD:main")
+	page := e.page(id)
+	if strings.Contains(page, `name="`+fileField("mixed.txt")+`"`) || !strings.Contains(page, `name="`+fileField(":(top)odd")+`"`) {
+		t.Error("wrong files offered for editing")
+	}
+	if n := strings.Count(page, `name="`+fileField("link")+`"`); n != 1 {
+		t.Errorf("type-changed file has %d editors", n)
+	}
+
+	// A path starting with pathspec magic is taken literally.
+	if code := e.decide(id, "deny", url.Values{fileField(":(top)odd"): {"even\n"}, fileField("link"): {"still a file\n"}}); code != http.StatusSeeOther {
+		t.Fatalf("deny: %d", code)
+	}
+	_, patch, _ := e.gate("patch", fmt.Sprint(id))
+	if !strings.Contains(patch, "+even") || !strings.Contains(patch, "+still a file") {
+		t.Fatalf("patch:\n%s", patch)
+	}
+
+	// A form larger than the limit is refused as such.
+	big := url.Values{fileField("link"): {strings.Repeat("x\n", 5<<20)}}
+	id = e.submit("push", testRepo, "HEAD:main", "--revises", fmt.Sprint(id))
+	if code := e.decide(id, "deny", big); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("large form: %d", code)
+	}
+}
+
+func TestRequestedChangesNeedSameTarget(t *testing.T) {
+	e := newEnv(t)
+	for _, title := range []string{"one", "two"} {
+		id := e.submit("issue", "create", testRepo, "--title", title)
+		e.approve(id)
+		e.wait(id)
+	}
+	id := e.submit("comment", testRepo, "1", "--body", "first")
+	e.decide(id, "deny", url.Values{"edit_body": {"done"}})
+	// A revision on another issue is not checked against the request.
+	rev := e.submit("comment", testRepo, "2", "--body", "done", "--revises", fmt.Sprint(id))
+	if page := e.page(rev); strings.Contains(page, "Changes requested on") {
+		t.Fatal("revision on another issue checked against the requested changes")
+	}
+
+	// A PR edit that leaves the body out does not make a requested body change.
+	e.pushBranch("feature")
+	pr := e.submit("pr", "create", testRepo, "--base", "main", "--head", "feature", "--title", "T", "--body", "b")
+	e.approve(pr)
+	e.wait(pr)
+	id = e.submit("pr", "edit", testRepo, "3", "--body", "new")
+	e.decide(id, "deny", url.Values{"edit_body": {""}})
+	rev = e.submit("pr", "edit", testRepo, "3", "--title", "T2", "--revises", fmt.Sprint(id))
+	if page := e.page(rev); !strings.Contains(page, "not made: body") {
+		t.Fatal("omitted body counted as the requested change")
 	}
 }

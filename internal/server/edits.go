@@ -3,6 +3,8 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/url"
@@ -41,7 +43,9 @@ func (f editField) FormName() string {
 	case f.Commit != "":
 		return "edit_" + f.Name + "_" + f.Commit
 	case f.Path != "":
-		return "edit_" + f.Name + "_" + f.Path
+		// Paths may hold characters that browsers rewrite in field names.
+		sum := sha256.Sum256([]byte(f.Path))
+		return "edit_" + f.Name + "_" + hex.EncodeToString(sum[:16])
 	}
 	return "edit_" + f.Name
 }
@@ -69,6 +73,10 @@ func (f editField) Rows() int {
 // there.
 func (f editField) normalize(v string) string {
 	v = strings.ReplaceAll(strings.ReplaceAll(v, "\r\n", "\n"), "\r", "\n")
+	if !f.Multiline {
+		// Single-line inputs drop line breaks from their value.
+		v = strings.ReplaceAll(v, "\n", "")
+	}
 	if f.Name == api.FieldMessage {
 		v = strings.TrimRight(v, " \t\n")
 	}
@@ -151,6 +159,8 @@ func (s *Server) recvGit(ctx context.Context, r *request, env []string) gitFn {
 
 // editableFiles returns the regular text files that differ between base
 // and tip, with their content at tip, in path order, within the size limits.
+// Files with mixed or lone-CR line endings are left out, since the editor
+// would rewrite their unchanged lines.
 func editableFiles(recv gitFn, base, tip string) ([]editField, error) {
 	if base == "" {
 		base = emptyTree(recv)
@@ -172,18 +182,43 @@ func editableFiles(recv gitFn, base, tip string) ([]editField, error) {
 		files = append(files, editField{Name: api.FieldFile, Path: path, Label: path, Multiline: true})
 		oids = append(oids, meta[3])
 	}
-	objs, err := catBatch(recv, oids)
+	if len(oids) == 0 {
+		return nil, nil
+	}
+	// Sizes come first, so only blobs within the limits are read.
+	out, err = recv(strings.NewReader(strings.Join(oids, "\n")+"\n"), "cat-file", "--batch-check=%(objectsize)")
 	if err != nil {
 		return nil, err
 	}
+	sizes := lines(out)
+	if len(sizes) != len(oids) {
+		return nil, fmt.Errorf("cat-file returned %d of %d sizes", len(sizes), len(oids))
+	}
 	total := 0
-	var editable []editField
-	for i, f := range files {
-		data := objs[i]
-		if len(data) > maxEditFile || total+len(data) > maxEditFiles || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+	var keep []int
+	var keepOIDs []string
+	for i, sz := range sizes {
+		n, err := strconv.Atoi(sz)
+		if err != nil || n > maxEditFile || total+n > maxEditFiles {
 			continue
 		}
-		total += len(data)
+		total += n
+		keep = append(keep, i)
+		keepOIDs = append(keepOIDs, oids[i])
+	}
+	objs, err := catBatch(recv, keepOIDs)
+	if err != nil {
+		return nil, err
+	}
+	var editable []editField
+	for k, i := range keep {
+		data := objs[k]
+		crlf := bytes.Count(data, []byte("\r\n"))
+		if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 ||
+			bytes.Count(data, []byte("\r")) != crlf || crlf > 0 && crlf != bytes.Count(data, []byte("\n")) {
+			continue
+		}
+		f := files[i]
 		f.Value = string(data)
 		editable = append(editable, f)
 	}
@@ -299,7 +334,11 @@ func (s *Server) parseEdits(ctx context.Context, r *request, form url.Values) ([
 		if f.Name == api.FieldFile && strings.Contains(f.Value, "\r\n") {
 			v = strings.ReplaceAll(v, "\n", "\r\n")
 		}
-		edits = append(edits, api.Edit{Field: f.Name, Commit: f.Commit, Path: f.Path, Submitted: f.Value, Edited: v})
+		submitted := f.Value
+		if f.Name != api.FieldFile {
+			submitted = f.normalize(f.Value)
+		}
+		edits = append(edits, api.Edit{Field: f.Name, Commit: f.Commit, Path: f.Path, Submitted: submitted, Edited: v})
 	}
 	return edits, nil
 }
@@ -327,20 +366,15 @@ func (s *Server) requestedPatch(ctx context.Context, r *request, edits []api.Edi
 		return "", err
 	}
 	for _, e := range files {
-		ls, err := recv(nil, "ls-tree", "-z", tip, "--", e.Path)
-		if err != nil {
-			return "", err
-		}
-		mode, _, _ := strings.Cut(string(ls), " ")
-		if mode != "100644" && mode != "100755" {
+		mode, _ := regularFile(recv, tip, e.Path)
+		if mode == "" {
 			return "", fmt.Errorf("%s is not a regular file at %s", e.Path, tip)
 		}
 		blob, err := recv(strings.NewReader(e.Edited), "hash-object", "-w", "--stdin")
 		if err != nil {
 			return "", err
 		}
-		info := fmt.Sprintf("%s,%s,%s", mode, strings.TrimSpace(string(blob)), e.Path)
-		if _, err := recv(nil, "update-index", "--cacheinfo", info); err != nil {
+		if _, err := recv(nil, "update-index", "--cacheinfo", mode, strings.TrimSpace(string(blob)), e.Path); err != nil {
 			return "", err
 		}
 	}
@@ -353,6 +387,22 @@ func (s *Server) requestedPatch(ctx context.Context, r *request, edits []api.Edi
 		return "", err
 	}
 	return string(out), nil
+}
+
+// regularFile returns the mode and blob id of path at commit when it is a
+// regular file, and empty strings otherwise.
+func regularFile(recv gitFn, commit, path string) (mode, oid string) {
+	out, err := recv(nil, "ls-tree", "-z", commit, "--", ":(literal)"+path)
+	if err != nil {
+		return "", ""
+	}
+	// mode SP type SP oid TAB path NUL
+	meta, name, ok := strings.Cut(strings.TrimSuffix(string(out), "\x00"), "\t")
+	f := strings.Fields(meta)
+	if !ok || name != path || len(f) != 3 || f[1] != "blob" || (f[0] != "100644" && f[0] != "100755") {
+		return "", ""
+	}
+	return f[0], f[2]
 }
 
 func shortSHA(sha string) string {
@@ -374,7 +424,7 @@ type requestedCheck struct {
 // revision carries it, and a requested file when the revision's tip holds
 // exactly that content.
 func (s *Server) checkRequested(ctx context.Context, prev, cur *request) []requestedCheck {
-	if prev.State != api.StateDenied || len(prev.Edits) == 0 {
+	if prev.State != api.StateDenied || len(prev.Edits) == 0 || !sameTarget(prev, cur) {
 		return nil
 	}
 	var msgs map[string]bool
@@ -404,14 +454,16 @@ func (s *Server) checkRequested(ctx context.Context, prev, cur *request) []reque
 		case api.FieldFile:
 			if cur.pushes() && cur.Pinned.Peeled != "" {
 				recv := s.recvGit(ctx, cur, nil)
-				want, err1 := recv(strings.NewReader(e.Edited), "hash-object", "--stdin")
-				got, err2 := recv(nil, "rev-parse", "--verify", "-q", cur.Pinned.Peeled+":"+e.Path)
-				c.Done = err1 == nil && err2 == nil && bytes.Equal(bytes.TrimSpace(want), bytes.TrimSpace(got))
+				want, err := recv(strings.NewReader(e.Edited), "hash-object", "--stdin")
+				_, got := regularFile(recv, cur.Pinned.Peeled, e.Path)
+				c.Done = err == nil && got != "" && strings.TrimSpace(string(want)) == got
 			}
 		case api.FieldTitle:
 			c.Done = str(cur.Payload.Title) == e.Edited
 		case api.FieldBody:
-			c.Done = strings.ReplaceAll(str(cur.Payload.Body), "\r\n", "\n") == e.Edited
+			// A PR edit without a body leaves the body as it is.
+			c.Done = !(cur.Kind == api.KindPREdit && cur.Payload.Body == nil) &&
+				strings.ReplaceAll(str(cur.Payload.Body), "\r\n", "\n") == e.Edited
 		case api.FieldCommitTitle:
 			c.Done = cur.Payload.CommitTitle == e.Edited
 		case api.FieldCommitMessage:
@@ -420,6 +472,23 @@ func (s *Server) checkRequested(ctx context.Context, prev, cur *request) []reque
 		out = append(out, c)
 	}
 	return out
+}
+
+// sameTarget reports whether two requests of one kind act on the same
+// repository and the same branch, PR or issue.
+func sameTarget(a, b *request) bool {
+	if a.Kind != b.Kind || a.RepoID != b.RepoID {
+		return false
+	}
+	switch a.Kind {
+	case api.KindPush:
+		return a.Payload.Ref == b.Payload.Ref
+	case api.KindPRCreate:
+		return a.Payload.Head == b.Payload.Head
+	case api.KindIssueCreate:
+		return true
+	}
+	return a.Payload.Number == b.Payload.Number
 }
 
 func firstLine(s string) string {

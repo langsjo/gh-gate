@@ -13,10 +13,12 @@
   const denyButton = document.querySelector("[data-deny]");
   const blockNote = document.querySelector("[data-block-note]");
 
-  // Mirrors the server's comparison: CRLF is LF, and trailing blank lines of
+  // Mirrors the server's comparison: CRLF and lone CR are LF, and trailing blank lines of
   // commit messages do not count.
   const normalize = (el, v) => {
-    v = v.replace(/\r\n/g, "\n");
+    v = v.replace(/\r\n?/g, "\n");
+    // Single-line inputs drop line breaks from their value.
+    if (el.tagName === "INPUT") v = v.replace(/\n/g, "");
     return "trim" in el.dataset ? v.replace(/[ \t\n]+$/, "") : v;
   };
   const edited = (el) => normalize(el, el.value) !== normalize(el, el.defaultValue);

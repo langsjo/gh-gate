@@ -51,7 +51,7 @@ func TestPRCreatePushesHead(t *testing.T) {
 		t.Fatalf("pinned %+v", r.Pinned)
 	}
 	page := e.page(id)
-	for _, want := range []string{"Push the head branch to", "Incoming commits (1)", "add f", "Net diff", "Create pull request", "(pushed by this request)"} {
+	for _, want := range []string{"Push the head branch to", "Incoming commits (1)", "add f", "Net diff", "Create pull request", "(pushed by this request;"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("request page lacks %q", want)
 		}
