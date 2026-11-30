@@ -23,7 +23,7 @@ func TestOwnerEditsPRCreate(t *testing.T) {
 	id := e.submit("pr", "create", testRepo, "--base", "main", "--head", "feature", "--title", "Add feature",
 		"--body", "line one\nline two\nline three")
 	page := e.page(id)
-	if !strings.Contains(page, "Edit before deciding") || !strings.Contains(page, `name="edit_title"`) || !strings.Contains(page, `name="edit_body"`) {
+	if !strings.Contains(page, "data-inline-edit") || !strings.Contains(page, `name="edit_title"`) || !strings.Contains(page, `name="edit_body"`) {
 		t.Fatal("edit fields missing")
 	}
 
@@ -746,7 +746,7 @@ func TestPRCreatePushLayout(t *testing.T) {
 		`data-gutter>1
 2
 </pre>`,
-		`value="true" form="decide-form" data-edit-input checked> open the pull request as a draft`,
+		`value="true" form="decide-form" data-edit-input checked> draft</label>`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("page lacks %q", want)

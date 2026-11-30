@@ -1,5 +1,7 @@
 // Tracks the owner's edits on a pending request page: marks each edited field,
-// shows its diff against what the agent submitted, and offers revert. Edits
+// shows its diff against what the agent submitted, and offers revert. Text
+// fields shown on the page ([data-inline]) open an editor with Edit and close
+// it with Save or Cancel; the decision buttons wait while one is open. Edits
 // the gate cannot apply (pushed commit messages and files) disable the
 // approve buttons; the server refuses such approvals too.
 "use strict";
@@ -12,6 +14,9 @@
   const approveButtons = [...document.querySelectorAll("[data-approve]")];
   const denyButton = document.querySelector("[data-deny]");
   const blockNote = document.querySelector("[data-block-note]");
+  const editingNote = document.querySelector("[data-editing-note]");
+  const inline = (el) => el.closest("[data-inline]");
+  const part = (el, sel) => inline(el).querySelector(sel);
 
   // Mirrors the server's comparison: CRLF and lone CR are LF, and trailing blank lines of
   // commit messages do not count.
@@ -91,19 +96,31 @@
   }
 
   function update() {
-    let n = 0, blocking = 0;
+    let n = 0, blocking = 0, open = 0;
     for (const el of inputs) {
       const field = el.closest("[data-edit]");
       const on = edited(el);
+      const editing = inline(el) !== null && inline(el).dataset.editing === "1";
+      if (editing) open++;
       field.classList.toggle("is-edited", on);
       field.querySelector(".edit-badge").hidden = !on;
-      field.querySelector(".edit-revert").hidden = !on;
+      field.querySelector(".edit-revert").hidden = !on || editing;
       const pre = field.querySelector(".edit-diff");
-      pre.hidden = !on || isBox(el);
+      if (pre) pre.hidden = !on || editing;
+      if (inline(el)) {
+        part(el, "[data-inline-view]").hidden = editing || on;
+        part(el, "[data-inline-editor]").hidden = !editing;
+        part(el, "[data-inline-edit]").hidden = editing;
+        const shown = part(el, "[data-inline-edited]");
+        shown.hidden = editing || !on;
+        const value = shown.querySelector(".inline-value");
+        const v = normalize(el, el.value);
+        value.textContent = v === "" && value.dataset.empty ? value.dataset.empty : v;
+      }
       if (on) {
         n++;
         if ("blocksApprove" in el.dataset) blocking++;
-        if (!isBox(el)) renderDiff(pre, normalize(el, el.defaultValue), normalize(el, el.value));
+        if (pre) renderDiff(pre, normalize(el, el.defaultValue), normalize(el, el.value));
       }
       // Marks the collapsible sections that hold the field.
       for (let d = field.closest("details"); d; d = d.parentElement.closest("details")) {
@@ -111,12 +128,43 @@
       }
     }
     if (bar) {
-      bar.hidden = n === 0;
+      bar.hidden = n === 0 && open === 0;
       count.textContent = n === 1 ? "1 field edited." : `${n} fields edited.`;
     }
-    for (const b of approveButtons) b.disabled = blocking > 0;
+    for (const b of approveButtons) b.disabled = blocking > 0 || open > 0;
     if (blockNote) blockNote.hidden = blocking === 0;
-    if (denyButton) denyButton.textContent = n > 0 ? "Deny and request changes" : "Deny";
+    if (editingNote) editingNote.hidden = open === 0;
+    if (denyButton) {
+      denyButton.disabled = open > 0;
+      denyButton.textContent = n > 0 ? "Deny and request changes" : "Deny";
+    }
+  }
+
+  // Edit opens a field's editor; Save keeps the text, Cancel restores the
+  // text from before Edit. Neither decides the request.
+  for (const el of inputs) {
+    const box = inline(el);
+    if (!box) continue;
+    const close = (keep) => {
+      if (!keep) el.value = box.dataset.before;
+      delete box.dataset.editing;
+      update();
+      part(el, "[data-inline-edit]").focus();
+    };
+    const edit = part(el, "[data-inline-edit]");
+    edit.hidden = false;
+    edit.addEventListener("click", () => {
+      box.dataset.editing = "1";
+      box.dataset.before = el.value;
+      update();
+      el.focus();
+    });
+    part(el, "[data-inline-save]").addEventListener("click", () => close(true));
+    part(el, "[data-inline-cancel]").addEventListener("click", () => close(false));
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") close(false);
+      else if (e.key === "Enter" && el.tagName === "INPUT") { e.preventDefault(); close(true); }
+    });
   }
 
   for (const el of inputs) {
@@ -131,6 +179,7 @@
     bar.querySelector("[data-clear-edits]").addEventListener("click", () => {
       for (const el of inputs) {
         revert(el);
+        if (inline(el)) delete inline(el).dataset.editing;
         el.dispatchEvent(new Event("input"));
       }
       update();

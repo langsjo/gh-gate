@@ -11,6 +11,28 @@
 {{with .Hint}}<span class="field-hint">{{.}}</span>{{end}}
 </div>
 {{end}}
+{{/* Inline editing of a text field where the page shows it: the caller
+wraps the shown value in [data-inline-view] inside a [data-edit][data-inline]
+element and places these parts around it. */}}
+{{define "inline-tools"}}<span class="inline-tools"><span class="edit-badge" hidden>edited</span><button type="button" class="btn btn-sm" data-inline-edit hidden>Edit</button><button type="button" class="btn btn-sm edit-revert" hidden>Revert</button></span>{{end}}
+{{define "inline-edited"}}<div class="inline-edited" data-inline-edited hidden>{{if .Multiline}}<span class="field-hint">Edited text (Markdown is not previewed):</span>{{end}}<pre class="inline-value{{if .Multiline}} inline-value-block{{end}}"{{with .Hint}} data-empty="{{.}}"{{end}}></pre></div>{{end}}
+{{define "inline-editor"}}<div class="inline-editor" data-inline-editor hidden>
+{{if .Multiline}}<textarea id="{{.FormName}}" name="{{.FormName}}" form="decide-form" rows="{{.Rows}}" class="mono" data-edit-input aria-label="{{.Label}}">
+{{.Value}}</textarea>{{else}}<input type="text" id="{{.FormName}}" name="{{.FormName}}" form="decide-form" value="{{.Value}}" class="mono" data-edit-input aria-label="{{.Label}}">{{end}}
+{{with .Hint}}<span class="field-hint">{{.}}</span>{{end}}
+<div class="inline-actions"><button type="button" class="btn btn-sm btn-primary" data-inline-save>Save</button><button type="button" class="btn btn-sm" data-inline-cancel>Cancel</button></div>
+</div>
+{{if .Multiline}}<pre class="edit-diff" hidden></pre>{{end}}{{end}}
+{{define "title-field"}}{{$t := deref .R.Payload.Title}}{{with index .EditFields "title"}}<div class="inline-edit" data-edit data-inline><strong data-inline-view>{{$t}}</strong>{{template "inline-edited" .}}{{template "inline-tools" .}}{{template "inline-editor" .}}</div>{{else}}<strong>{{$t}}</strong>{{end}}{{end}}
+{{define "draft-box"}}<div class="inline-edit" data-edit><input type="hidden" name="{{.FormName}}" value="false" form="decide-form"><label class="check-item"><input type="checkbox" id="{{.FormName}}" name="{{.FormName}}" value="true" form="decide-form" data-edit-input{{if eq .Value "true"}} checked{{end}}> draft</label><span class="edit-badge" hidden>edited</span><button type="button" class="btn btn-sm edit-revert" hidden>Revert</button></div>{{end}}
+{{define "bodyview"}}{{$r := .R}}{{if not $r.Payload.Body}}<p class="muted">No body.</p>
+{{else if .BodyBlank}}
+<p class="warn">The rendered preview is empty; review the raw Markdown below.</p>
+{{else}}
+{{if .BodyIncomplete}}<p class="warn">The body contains HTML or images from other hosts, which the preview may not show; review the raw Markdown below.</p>{{end}}
+<div class="markdown">{{.Body}}</div>
+{{end}}
+{{if $r.Payload.Body}}<div class="raw-md"><details{{if or .BodyBlank .BodyIncomplete}} open{{end}}><summary>Raw Markdown</summary><pre>{{deref $r.Payload.Body}}</pre></details></div>{{end}}{{end}}
 {{define "files"}}{{range .}}
 {{with .Header}}<div class="diff-commit-head">{{template "diff" .}}</div>{{end}}
 {{template "filelist" .Files}}
@@ -143,8 +165,8 @@
 {{if eq $r.Kind "pr-create"}}
 <h2>Create pull request</h2>
 <dl class="meta-strip">
-<div><dt>Title</dt><dd><strong>{{deref $r.Payload.Title}}</strong></dd></div>
-<div><dt>Draft</dt><dd>{{if $r.Payload.Draft}}{{if deref_bool $r.Payload.Draft}}yes{{else}}no{{end}}{{else}}no{{end}}</dd></div>
+<div class="form-span-full"><dt>Title</dt><dd>{{template "title-field" $}}</dd></div>
+<div><dt>Draft</dt><dd>{{with index $.EditFields "draft"}}{{template "draft-box" .}}{{else}}{{if deref_bool $r.Payload.Draft}}yes{{else}}no{{end}}{{end}}</dd></div>
 <div><dt>Base</dt><dd><span class="mono">{{deref $r.Payload.Base}}</span><br><span class="muted mono">{{$r.Pinned.BaseSHA}}</span> <span class="field-hint">(for information; GitHub uses the live tip)</span></dd></div>
 {{if $r.Payload.Ref}}
 <div><dt>Head</dt><dd><span class="mono">{{$r.Payload.Head}}</span><br><span class="muted mono">{{if $r.Pinned.HeadSHA}}{{$r.Pinned.HeadSHA}}{{else}}waiting for the upload{{end}}</span> <span class="field-hint">(pushed by this request; GitHub opens the PR from the branch's tip at that moment, and the outcome notes it if another push landed in between)</span></dd></div>
@@ -158,6 +180,7 @@
 <h2>Edit pull request #{{$r.Payload.Number}}</h2>
 <dl class="meta-strip">
 <div><dt>Current title</dt><dd>{{$r.Pinned.CurrentTitle}}</dd></div>
+{{if $r.Payload.Title}}<div class="form-span-full"><dt>New title</dt><dd>{{template "title-field" $}}</dd></div>{{end}}
 </dl>
 {{if $r.Payload.Title}}
 <details class="diff-section" open>
@@ -184,8 +207,10 @@
 <div><dt>Method</dt><dd><span class="pill pill-mono">{{$r.Payload.Method}}</span></dd></div>
 <div><dt>Head (pinned, atomic)</dt><dd class="sha">{{$r.Pinned.HeadSHA}}</dd></div>
 <div><dt>Base</dt><dd><span class="mono">{{$r.Pinned.BaseRef}}</span><br><span class="muted mono">{{$r.Pinned.BaseSHA}}</span> <span class="field-hint">(for information)</span></dd></div>
-{{with $r.Payload.CommitTitle}}<div><dt>Commit title</dt><dd>{{.}}</dd></div>{{end}}
-{{with $r.Payload.CommitMessage}}<div class="form-span-full"><dt>Commit message</dt><dd><pre class="code-block">{{.}}</pre></dd></div>{{end}}
+{{with index $.EditFields "commit_title"}}<div class="form-span-full"><dt>Commit title</dt><dd><div class="inline-edit" data-edit data-inline><span data-inline-view>{{if .Value}}{{.Value}}{{else}}<span class="muted">GitHub's default</span>{{end}}</span>{{template "inline-edited" .}}{{template "inline-tools" .}}{{template "inline-editor" .}}</div></dd></div>
+{{else}}{{with $r.Payload.CommitTitle}}<div><dt>Commit title</dt><dd>{{.}}</dd></div>{{end}}{{end}}
+{{with index $.EditFields "commit_message"}}<div class="form-span-full"><dt>Commit message</dt><dd><div class="inline-edit" data-edit data-inline><div data-inline-view>{{if .Value}}<pre class="code-block">{{.Value}}</pre>{{else}}<span class="muted">GitHub's default</span>{{end}}</div>{{template "inline-tools" .}}{{template "inline-edited" .}}{{template "inline-editor" .}}</div></dd></div>
+{{else}}{{with $r.Payload.CommitMessage}}<div class="form-span-full"><dt>Commit message</dt><dd><pre class="code-block">{{.}}</pre></dd></div>{{end}}{{end}}
 </dl>
 <p class="warn">The head commit is pinned through GitHub's sha parameter. The base branch name is re-checked right before the merge call to detect retargeting. That check is not atomic, and new commits on the base branch are not refused.</p>
 {{end}}
@@ -193,7 +218,7 @@
 {{if eq $r.Kind "issue-create"}}
 <h2>Create issue</h2>
 <dl class="meta-strip">
-<div><dt>Title</dt><dd><strong>{{deref $r.Payload.Title}}</strong></dd></div>
+<div class="form-span-full"><dt>Title</dt><dd>{{template "title-field" $}}</dd></div>
 </dl>
 {{end}}
 
@@ -209,16 +234,17 @@
 <h2>Comment on {{if $r.Pinned.IsPR}}pull request{{else}}issue{{end}} #{{$r.Payload.Number}}: {{$r.Pinned.CurrentTitle}}</h2>
 {{end}}
 
-{{if $r.Payload.Body}}
+{{with index $.EditFields "body"}}
+<div class="inline-edit inline-block" data-edit data-inline>
+<div class="inline-head"><h3>Body as it will be posted</h3>{{template "inline-tools" .}}</div>
+<div data-inline-view>{{template "bodyview" $}}</div>
+{{template "inline-edited" .}}
+{{template "inline-editor" .}}
+</div>
+{{else}}{{if $r.Payload.Body}}
 <h3>Body as it will be posted</h3>
-{{if .BodyBlank}}
-<p class="warn">The rendered preview is empty; review the raw Markdown below.</p>
-{{else}}
-{{if .BodyIncomplete}}<p class="warn">The body contains HTML or images from other hosts, which the preview may not show; review the raw Markdown below.</p>{{end}}
-<div class="markdown">{{.Body}}</div>
-{{end}}
-<div class="raw-md"><details{{if or .BodyBlank .BodyIncomplete}} open{{end}}><summary>Raw Markdown</summary><pre>{{deref $r.Payload.Body}}</pre></details></div>
-{{end}}
+{{template "bodyview" $}}
+{{end}}{{end}}
 
 {{with .Attachments}}
 <h3>Attachments, uploaded to GitHub only after approval</h3>
@@ -369,25 +395,16 @@
 <button type="submit" disabled hidden></button>
 </form>
 {{end}}
-{{if and $can $.Editable}}
-<details class="diff-section edit-section">
-<summary>Edit before deciding</summary>
-<div class="edit-fields">
-<p class="field-hint">Approving applies your edits to this request only. Denying sends them to the agent as requested changes. Either way the agent is told what you changed.</p>
-{{range $.Editable}}{{template "editfield" .}}{{end}}
-</div>
-</details>
-{{end}}
 {{if $can}}
 <div class="edits-bar" data-edits-bar hidden>
-<span class="edits-bar-text"><strong data-edits-count></strong><span data-block-note hidden> Approving is unavailable while commit messages or files are edited: the gate does not rewrite pushed commits. Deny to send your edits to the agent as requested changes.</span></span>
+<span class="edits-bar-text"><strong data-edits-count></strong><span data-editing-note hidden> Save or cancel the open edit to decide.</span><span data-block-note hidden> Approving is unavailable while commit messages or files are edited: the gate does not rewrite pushed commits. Deny to send your edits to the agent as requested changes.</span></span>
 <button type="button" class="btn btn-sm" data-clear-edits>Clear all edits</button>
 </div>
 {{end}}
 <div class="decision-grid">
 <div class="decision-card approve-card{{with $d}}{{if eq .Choice "approve" "auto"}} chosen{{else}} not-chosen{{end}}{{end}}">
 <h3>Approve request{{with $d}}{{if eq .Choice "approve" "auto"}} <span class="pill pill-approve">chosen</span>{{end}}{{end}}</h3>
-<p>Single-use approval bound to the exact content hash and pinned references shown above{{if and $can $.Editable}}, with any edits you make under "Edit before deciding"{{end}}.</p>
+<p>Single-use approval bound to the exact content hash and pinned references shown above{{if $can}}, with your edits. Approving applies them to this request only; denying sends them to the agent as requested changes{{end}}.</p>
 {{if not $ro}}<div class="decision-actions"><button class="btn-approve" form="decide-form" data-approve>{{if $can}}Approve{{else}}Approve exactly as shown{{end}}</button></div>{{end}}
 </div>
 

@@ -1766,21 +1766,6 @@ img.att, video.att {
   display: none !important;
 }
 
-.edit-section {
-  margin: 0 0 16px;
-}
-
-.edit-fields {
-  padding: 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.edit-fields .field-hint {
-  margin: 0;
-}
-
 .edit-field input[type="text"] {
   width: 100%;
 }
@@ -1993,4 +1978,83 @@ details.has-edits > summary::after {
   min-width: 0;
   border-radius: 0 var(--radius) var(--radius) 0;
   resize: none;
+}
+
+/* Inline editing of shown text fields */
+
+.inline-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.inline-edit.inline-block {
+  display: block;
+}
+
+.inline-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 16px 0 8px;
+}
+
+.inline-head h3 {
+  margin: 0;
+}
+
+.inline-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inline-editor,
+.inline-edit > .edit-diff {
+  flex-basis: 100%;
+}
+
+.inline-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.inline-editor input[type="text"] {
+  width: 100%;
+}
+
+.inline-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.inline-value {
+  margin: 0;
+  font-family: inherit;
+  font-weight: 600;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--warn-soft);
+  border-radius: var(--radius-sm);
+  padding: 1px 6px;
+}
+
+.inline-value-block {
+  font-family: var(--font-mono);
+  font-weight: 400;
+  font-size: 12.5px;
+  padding: 10px 12px;
+  border: 1px solid var(--warn-border);
+  border-radius: var(--radius);
+}
+
+.inline-edited .field-hint {
+  display: block;
+  margin-bottom: 4px;
+}
+
+.inline-block > .edit-diff {
+  margin-top: 8px;
 }

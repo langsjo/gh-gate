@@ -722,13 +722,15 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 	}
 	var fields []editField
 	var commitEdits, fileEdits map[string]*editField
+	data["EditFields"] = map[string]*editField{}
 	if r.State == api.StatePending {
 		var err error
 		fields, err = s.editableFields(ctx, r)
 		if err != nil {
 			return nil, err
 		}
-		var text []editField
+		// Text fields are edited where the page shows them, by name.
+		text := map[string]*editField{}
 		commitEdits, fileEdits = map[string]*editField{}, map[string]*editField{}
 		for i, f := range fields {
 			switch {
@@ -737,10 +739,10 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 			case f.Path != "":
 				fileEdits[f.Path] = &fields[i]
 			default:
-				text = append(text, f)
+				text[f.Name] = &fields[i]
 			}
 		}
-		data["Editable"], data["CanEdit"] = text, len(fields) > 0
+		data["EditFields"], data["CanEdit"] = text, len(fields) > 0
 	}
 	type editView struct {
 		Field string
