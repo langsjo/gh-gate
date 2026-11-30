@@ -89,8 +89,9 @@ func (s *Server) templates() map[string]*template.Template {
 }
 
 // renderMarkdown renders agent-written Markdown as sanitized HTML, with
-// attachment references pointing at the gate's copies.
-func renderMarkdown(body string, reqID int64) template.HTML {
+// attachment references pointing at the gate's copies. Standalone video
+// attachment paragraphs become <video> players, matching GitHub.
+func renderMarkdown(body string, reqID int64, atts []attachment) template.HTML {
 	body = rePlaceholder.ReplaceAllStringFunc(body, func(m string) string {
 		return fmt.Sprintf("/attachments/%d/%s", reqID, strings.TrimPrefix(m, api.AttachmentScheme))
 	})
@@ -98,7 +99,14 @@ func renderMarkdown(body string, reqID int64) template.HTML {
 	if err := md.Convert([]byte(body), &buf); err != nil {
 		return template.HTML(template.HTMLEscapeString(body))
 	}
-	return template.HTML(sanitizer.SanitizeBytes(buf.Bytes()))
+	out := string(sanitizer.SanitizeBytes(buf.Bytes()))
+	for _, a := range atts {
+		if strings.HasPrefix(a.ContentType, "video/") {
+			u := fmt.Sprintf("/attachments/%d/%d", reqID, a.Idx)
+			out = strings.ReplaceAll(out, "<p>"+u+"</p>", fmt.Sprintf(`<p><video src="%s" controls preload="metadata"></video></p>`, u))
+		}
+	}
+	return template.HTML(out)
 }
 
 // previewIncomplete reports whether the rendered preview may differ from
@@ -652,7 +660,7 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 	}
 	data := map[string]any{"R": r, "Now": s.now()}
 	if r.Payload.Body != nil {
-		body := renderMarkdown(*r.Payload.Body, r.ID)
+		body := renderMarkdown(*r.Payload.Body, r.ID, r.Attachments)
 		data["Body"], data["BodyBlank"] = body, strings.TrimSpace(string(body)) == ""
 		data["BodyIncomplete"] = previewIncomplete(*r.Payload.Body)
 	}

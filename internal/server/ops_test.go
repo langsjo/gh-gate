@@ -235,7 +235,9 @@ func TestAttachments(t *testing.T) {
 		t.Fatalf("body:\n%s\nwant:\n%s", *r.Payload.Body, want)
 	}
 	page := e.page(id)
-	if !strings.Contains(page, fmt.Sprintf(`<img src="/attachments/%d/0"`, id)) || !strings.Contains(page, fmt.Sprintf(`<video class="att" src="/attachments/%d/2"`, id)) {
+	if !strings.Contains(page, fmt.Sprintf(`<img src="/attachments/%d/0"`, id)) ||
+		!strings.Contains(page, fmt.Sprintf(`<p><video src="/attachments/%d/2" controls preload="metadata"></video></p>`, id)) ||
+		!strings.Contains(page, fmt.Sprintf(`<video class="att" src="/attachments/%d/2"`, id)) {
 		t.Fatalf("previews missing:\n%s", page)
 	}
 	resp, data := e.uiDo("GET", fmt.Sprintf("/attachments/%d/1", id), nil)

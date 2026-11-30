@@ -1328,7 +1328,7 @@ pre > span.commit:first-child {
   color: var(--ink-secondary);
 }
 
-.markdown img {
+.markdown img, .markdown video {
   max-width: 100%;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
