@@ -29,6 +29,28 @@ const maxCells = 4_000_000
 // Lines returns a line diff that turns a into b.
 func Lines(a, b string) []Line {
 	al, bl := strings.Split(a, "\n"), strings.Split(b, "\n")
+	// Unchanged leading and trailing lines are matched directly, so a small
+	// edit of a long text stays within maxCells.
+	pre := 0
+	for pre < len(al) && pre < len(bl) && al[pre] == bl[pre] {
+		pre++
+	}
+	suf := 0
+	for suf < len(al)-pre && suf < len(bl)-pre && al[len(al)-1-suf] == bl[len(bl)-1-suf] {
+		suf++
+	}
+	out := make([]Line, 0, len(al)+len(bl))
+	for _, l := range al[:pre] {
+		out = append(out, Line{Equal, l})
+	}
+	out = append(out, middle(al[pre:len(al)-suf], bl[pre:len(bl)-suf])...)
+	for _, l := range al[len(al)-suf:] {
+		out = append(out, Line{Equal, l})
+	}
+	return out
+}
+
+func middle(al, bl []string) []Line {
 	if len(al)*len(bl) > maxCells {
 		out := make([]Line, 0, len(al)+len(bl))
 		for _, l := range al {

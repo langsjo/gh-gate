@@ -23,11 +23,19 @@
 
   // Line diff with up to `context` unchanged lines around each change.
   function lineDiff(a, b, context) {
-    const al = a.split("\n"), bl = b.split("\n");
+    const A = a.split("\n"), B = b.split("\n");
+    // Unchanged leading and trailing lines are matched directly, so a small
+    // edit of a long file stays cheap.
+    let pre = 0;
+    while (pre < A.length && pre < B.length && A[pre] === B[pre]) pre++;
+    let suf = 0;
+    while (suf < A.length - pre && suf < B.length - pre && A[A.length - 1 - suf] === B[B.length - 1 - suf]) suf++;
+    const al = A.slice(pre, A.length - suf), bl = B.slice(pre, B.length - suf);
     const n = al.length, m = bl.length;
-    let ops = [];
+    let ops = A.slice(0, pre).map((l) => [" ", l]);
+    const tail = A.slice(A.length - suf).map((l) => [" ", l]);
     if (n * m > 1000000) {
-      ops = al.map((l) => ["-", l]).concat(bl.map((l) => ["+", l]));
+      ops = ops.concat(al.map((l) => ["-", l]), bl.map((l) => ["+", l]));
     } else {
       const lcs = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
       for (let i = n - 1; i >= 0; i--)
@@ -40,6 +48,7 @@
         else { ops.push(["+", bl[j]]); j++; }
       }
     }
+    ops = ops.concat(tail);
     const keep = ops.map(() => false);
     ops.forEach(([op], k) => {
       if (op === " ") return;
@@ -103,6 +112,12 @@
       update();
     });
   }
+  // Unedited fields are left out of the decision; the server treats a missing
+  // field as unchanged, and file contents would make the request large.
+  form.addEventListener("formdata", (e) => {
+    for (const el of inputs) if (!edited(el)) e.formData.delete(el.name);
+  });
+
   // Browsers may restore edited values on reload; show those fields.
   update();
   for (const el of inputs) {

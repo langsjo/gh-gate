@@ -49,6 +49,7 @@ optional --revises ID and --wait):
 Other commands:
   wait <id>      wait for the outcome
   status <id>    show the current state
+  patch <id>     print the file changes requested on a denied push, for git apply
   cancel <id>    cancel a pending request
   list           list your pending requests
 
@@ -296,7 +297,7 @@ func (c *cli) run(args []string) error {
 		return c.comment(args[1:])
 	case "grant":
 		return c.grant(args[1:])
-	case "wait", "status", "cancel":
+	case "wait", "status", "patch", "cancel":
 		if len(args) != 2 {
 			return usageError(args[0] + " needs a request id")
 		}
@@ -313,6 +314,16 @@ func (c *cli) run(args []string) error {
 				return err
 			}
 			c.describe(&r)
+			return nil
+		case "patch":
+			var r api.Request
+			if err := c.call("GET", fmt.Sprintf("/api/requests/%d", id), nil, "", &r); err != nil {
+				return err
+			}
+			if r.Patch == "" {
+				return &exitError{1, fmt.Sprintf("request #%d has no requested file changes", id)}
+			}
+			fmt.Fprint(c.stdout, r.Patch)
 			return nil
 		default:
 			var r api.Request
@@ -502,10 +513,14 @@ func (c *cli) describeEdits(r *api.Request) {
 	}
 	messages := false
 	for _, e := range r.Edits {
-		if e.Field == api.FieldMessage {
+		switch e.Field {
+		case api.FieldFile:
+			// Shown below as the patch.
+			continue
+		case api.FieldMessage:
 			messages = true
 			fmt.Fprintf(out, "message of commit %s:\n", e.Commit)
-		} else {
+		default:
 			fmt.Fprintf(out, "%s:\n", e.Field)
 		}
 		d := textdiff.Unified(textdiff.Lines(e.Submitted, e.Edited), 3)
@@ -517,6 +532,18 @@ func (c *cli) describeEdits(r *api.Request) {
 	}
 	if messages {
 		fmt.Fprintln(out, "Reword those commits so their messages match exactly, for example with git rebase -i.")
+	}
+	if r.Patch != "" {
+		fmt.Fprintln(out, "file changes:")
+		for _, l := range strings.SplitAfter(r.Patch, "\n") {
+			if l != "" {
+				fmt.Fprint(out, "  "+l)
+			}
+		}
+		if !strings.HasSuffix(r.Patch, "\n") {
+			fmt.Fprintln(out)
+		}
+		fmt.Fprintf(out, "Apply them on top of the pushed commit with: gh-gate patch %d | git apply\nThen commit them.\n", r.ID)
 	}
 }
 

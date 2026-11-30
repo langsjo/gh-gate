@@ -2,7 +2,7 @@
 {{define "editfield"}}
 <div class="field edit-field" data-edit>
 <div class="edit-field-head"><label for="{{.FormName}}">{{.Label}}</label><span class="edit-badge" hidden>edited</span><button type="button" class="btn btn-sm edit-revert" hidden>Revert</button></div>
-{{if .Multiline}}<textarea id="{{.FormName}}" name="{{.FormName}}" form="decide-form" rows="{{if .Commit}}6{{else}}12{{end}}" class="mono" data-edit-input{{if .Commit}} data-trim{{end}}>
+{{if .Multiline}}<textarea id="{{.FormName}}" name="{{.FormName}}" form="decide-form" rows="{{.Rows}}" class="mono" data-edit-input{{if .Commit}} data-trim{{end}}{{if .Path}} wrap="off" spellcheck="false"{{end}}>
 {{.Value}}</textarea>{{else}}<input type="text" id="{{.FormName}}" name="{{.FormName}}" form="decide-form" value="{{.Value}}" class="mono" data-edit-input>{{end}}
 <pre class="edit-diff" hidden></pre>
 {{with .Hint}}<span class="field-hint">{{.}}</span>{{end}}
@@ -14,6 +14,7 @@
 {{range .Files}}
 <details class="diff-file"{{if not .Collapsed}} open{{end}}>
 <summary><span class="diff-file-path">{{with .OldPath}}{{.}} &rarr; {{end}}{{.Path}}</span>{{with .Status}}<span class="diff-file-tag">{{.}}</span>{{end}}{{if .Binary}}<span class="diff-file-tag">binary</span>{{end}}<span class="diff-file-stat"><span class="diff-stat-add">+{{.Add}}</span> <span class="diff-stat-del">&minus;{{.Del}}</span></span>{{with .Collapsed}}<span class="diff-file-note">collapsed: {{.}}</span>{{end}}</summary>
+{{with .Edit}}<details class="commit-edit file-edit"><summary>Edit file</summary>{{template "editfield" .}}</details>{{end}}
 {{with .Lines}}{{template "diff" .}}{{end}}
 </details>
 {{end}}
@@ -151,7 +152,7 @@
 {{with .NetDiff}}
 <details class="diff-section" open>
 <summary>Net diff</summary>
-{{template "files" (patch .)}}
+{{template "files" .}}
 </details>
 {{end}}
 {{end}}
@@ -281,6 +282,13 @@
 {{template "diff" .Diff}}
 </details>
 {{end}}
+{{end}}
+{{with $.RequestedPatch}}
+{{if not $.Edits}}<h3>Changes requested by the owner</h3>{{end}}
+<details class="diff-section" open>
+<summary>File changes, sent to the agent as a patch</summary>
+{{template "files" .}}
+</details>
 {{end}}
 {{if eq $r.Kind "grant"}}{{with $r.Payload.Grant}}{{$e := .}}{{if and $d $d.Grant}}{{$e = $d.Grant}}{{end}}
 <div class="decision-grid">

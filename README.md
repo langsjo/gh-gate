@@ -49,12 +49,13 @@ Components:
   record GitHub's answer (timeout, crash), the request ends as `unknown` and is
   never retried automatically.
 - The owner can edit the agent-written text on the request page: titles and
-  bodies of PRs, issues and comments, merge commit titles and messages, and
-  the messages of pushed commits. Approving applies the edits to that request
-  only; the gate does not rewrite pushed commits, so a push with edits can
-  only be denied. Denying sends the edits to the agent as requested changes,
-  and the revision's page shows which of them it made. `wait` and `status`
-  print edits as diffs from the submitted text.
+  bodies of PRs, issues and comments, merge commit titles and messages, and,
+  on pushes, commit messages and the content of changed text files. Approving
+  applies the edits to that request only; the gate does not rewrite pushed
+  commits, so a push with edits can only be denied. Denying sends the edits to
+  the agent as requested changes, file changes as a patch (`gh-gate patch
+  <id>`), and the revision's page shows which of them it made. `wait` and
+  `status` print edits as diffs from the submitted text.
 - REST calls address repositories by id (`/repositories/{id}/...`). Pushes
   re-resolve the name to the stored id right before pushing.
 - Agents authenticate with API keys, created and revoked on the UI's API keys
@@ -229,7 +230,8 @@ grant <kind> <target> --for DURATION [--allow-force] [--allow-delete] [--allow-w
 Grant targets: `push owner/repo:branch`, `comment owner/repo#N`,
 `edit owner/repo#N`, `pr-create owner/repo`, `issue-create owner/repo`.
 
-Other commands: `wait <id>`, `status <id>`, `cancel <id>`, `list` (your pending
+Other commands: `wait <id>`, `status <id>`, `patch <id>` (requested file
+changes of a denied push, for `git apply`), `cancel <id>`, `list` (your pending
 requests).
 
 `--attach` follows `gh --attach`: references such as `![alt](./file.png)` in the
@@ -272,7 +274,8 @@ Paste into the agent's instruction file and adjust the identity:
   request with `--revises <id>`. Do not resubmit unchanged requests.
 - If the owner edited the text, the output shows the diff. After an approval,
   bring local copies of that text in line with it. After a deny, make the
-  requested changes exactly (reword commits as shown) before resubmitting.
+  requested changes exactly before resubmitting: reword commits as shown and
+  apply file changes with `gh-gate patch <id> | git apply`.
 ```
 
 ## Development

@@ -186,6 +186,9 @@ type Request struct {
 	// to GitHub instead of the submitted text; on a denied request they are
 	// changes the owner asks for in a revision.
 	Edits []Edit `json:"edits,omitempty"`
+	// Patch holds the file changes the owner requested when denying a push,
+	// as a diff against the pushed commit that git apply accepts.
+	Patch string `json:"patch,omitempty"`
 }
 
 // Fields of a request the owner can edit before approving.
@@ -195,12 +198,16 @@ const (
 	FieldCommitTitle   = "commit_title"
 	FieldCommitMessage = "commit_message"
 	FieldMessage       = "message" // message of a pushed commit
+	FieldFile          = "file"    // content of a file at the pushed commit
 )
 
 // Edit is the owner's change to one text field.
 type Edit struct {
-	Field     string `json:"field"`
-	Commit    string `json:"commit,omitempty"` // FieldMessage: the commit
+	Field  string `json:"field"`
+	Commit string `json:"commit,omitempty"` // FieldMessage: the commit
+	Path   string `json:"path,omitempty"`   // FieldFile: the file
+	// The texts before and after the edit. The agent API leaves them empty
+	// for FieldFile; Request.Patch carries those changes.
 	Submitted string `json:"submitted"`
 	Edited    string `json:"edited"`
 }

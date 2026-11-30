@@ -78,13 +78,13 @@ func (s *Server) approve(ctx context.Context, id int64, hash string, terms *api.
 }
 
 // deny records the owner's denial. Edits are the changes the owner asks for
-// in a revision.
-func (s *Server) deny(ctx context.Context, id int64, reason string, edits []api.Edit) error {
+// in a revision, and patch the file edits among them as a diff.
+func (s *Server) deny(ctx context.Context, id int64, reason string, edits []api.Edit, patch string) error {
 	if edits == nil {
 		edits = []api.Edit{}
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE requests SET state = ?, decided_by = 'owner', reason = ?, edits = ?, finished_at = ? WHERE id = ? AND state = ?`,
-		api.StateDenied, reason, mustJSON(edits), s.now().Unix(), id, api.StatePending)
+	res, err := s.db.ExecContext(ctx, `UPDATE requests SET state = ?, decided_by = 'owner', reason = ?, edits = ?, result = ?, finished_at = ? WHERE id = ? AND state = ?`,
+		api.StateDenied, reason, mustJSON(edits), mustJSON(Result{Patch: patch}), s.now().Unix(), id, api.StatePending)
 	if err != nil {
 		return err
 	}

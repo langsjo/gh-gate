@@ -719,7 +719,13 @@ func (s *Server) view(ctx context.Context, id int64) (*api.Request, error) {
 	v := &api.Request{
 		ID: r.ID, Kind: r.Kind, State: r.State, Repo: r.Repo, CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt,
 		Reason: r.Reason, Error: r.Result.Error, URL: r.Result.URL, SHA: r.Result.SHA, Note: r.Result.Note,
-		GrantID: r.GrantID, Grant: r.Result.Grant, Changed: r.Result.Changed, Edits: r.Edits,
+		GrantID: r.GrantID, Grant: r.Result.Grant, Changed: r.Result.Changed, Patch: r.Result.Patch,
+	}
+	for _, e := range r.Edits {
+		if e.Field == api.FieldFile {
+			e.Submitted, e.Edited = "", ""
+		}
+		v.Edits = append(v.Edits, e)
 	}
 	if r.State == api.StateReserved {
 		v.PushURL = fmt.Sprintf("/r/%d/%s.git", r.ID, r.Repo)

@@ -171,6 +171,8 @@ type Result struct {
 	// grant requests
 	Grant   *api.GrantTerms `json:"grant,omitempty"`
 	Changed []string        `json:"changed,omitempty"`
+	// denied pushes: the requested file changes
+	Patch string `json:"patch,omitempty"`
 }
 
 type attachment struct {

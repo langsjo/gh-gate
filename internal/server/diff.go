@@ -136,6 +136,8 @@ type diffFile struct {
 	Add, Del  int
 	Lines     []diffLine
 	Collapsed string // why the file starts collapsed; empty when it starts open
+	// Edit is the file's content as an editable field, on pending pushes.
+	Edit *editField
 }
 
 // maxOpenFileLines is the number of changed lines above which a file starts

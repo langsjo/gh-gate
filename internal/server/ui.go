@@ -397,12 +397,16 @@ func (s *Server) UIHandler() http.Handler {
 			return err
 		}
 		var edits []api.Edit
+		var patch string
 		if req.State == api.StatePending {
 			if edits, err = s.parseEdits(r.Context(), req, r.PostForm); err != nil {
 				return err
 			}
+			if patch, err = s.requestedPatch(r.Context(), req, edits); err != nil {
+				return err
+			}
 		}
-		if err := s.deny(r.Context(), id, strings.TrimSpace(r.PostFormValue("reason")), edits); err != nil {
+		if err := s.deny(r.Context(), id, strings.TrimSpace(r.PostFormValue("reason")), edits, patch); err != nil {
 			return err
 		}
 		http.Redirect(w, r, fmt.Sprintf("/requests/%d", id), http.StatusSeeOther)
@@ -703,18 +707,21 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 		data["Body"], data["BodyBlank"] = body, strings.TrimSpace(string(body)) == ""
 		data["BodyIncomplete"] = previewIncomplete(*b)
 	}
-	var commitEdits map[string]*editField
+	var commitEdits, fileEdits map[string]*editField
 	if r.State == api.StatePending {
 		fields, err := s.editableFields(ctx, r)
 		if err != nil {
 			return nil, err
 		}
 		var text []editField
-		commitEdits = map[string]*editField{}
+		commitEdits, fileEdits = map[string]*editField{}, map[string]*editField{}
 		for i, f := range fields {
-			if f.Commit != "" {
+			switch {
+			case f.Commit != "":
 				commitEdits[f.Commit] = &fields[i]
-			} else {
+			case f.Path != "":
+				fileEdits[f.Path] = &fields[i]
+			default:
 				text = append(text, f)
 			}
 		}
@@ -726,13 +733,15 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 	}
 	var edits []editView
 	for _, e := range r.Edits {
-		label := e.Field
-		if e.Commit != "" {
-			label = "message of commit " + shortSHA(e.Commit)
+		// File edits are shown as the patch sent to the agent.
+		if e.Field != api.FieldFile {
+			edits = append(edits, editView{editName(e), diffText(e.Submitted, e.Edited)})
 		}
-		edits = append(edits, editView{label, diffText(e.Submitted, e.Edited)})
 	}
 	data["Edits"] = edits
+	if r.Result.Patch != "" {
+		data["RequestedPatch"] = patchFiles(r.Result.Patch)
+	}
 	var atts []attachmentView
 	for _, a := range r.Attachments {
 		atts = append(atts, attachmentView{a, fmt.Sprintf("/attachments/%d/%d", r.ID, a.Idx), strings.HasPrefix(a.ContentType, "video/")})
@@ -745,7 +754,13 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 		}
 		data["Commits"] = commits
 		data["Displaced"] = s.showCommits(ctx, r.ID, r.Pinned.Displaced, false)
-		data["NetDiff"] = s.netDiff(ctx, r.ID, r.Pinned.Base, r.Pinned.Peeled)
+		net := patchFiles(s.netDiff(ctx, r.ID, r.Pinned.Base, r.Pinned.Peeled))
+		for i := range net {
+			for j := range net[i].Files {
+				net[i].Files[j].Edit = fileEdits[net[i].Files[j].Path]
+			}
+		}
+		data["NetDiff"] = net
 		if r.Pinned.Tag && r.Pinned.New != r.Pinned.Peeled {
 			data["TagObject"] = s.tagObject(ctx, r.ID, r.Pinned.New)
 		}

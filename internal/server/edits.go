@@ -4,19 +4,31 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/langsjo/gh-gate/internal/api"
 )
 
+// Limits on files offered for editing. Every offered file is embedded in the
+// request page, and unedited ones may be posted back with the decision.
+const (
+	maxEditFile  = 128 << 10
+	maxEditFiles = 1 << 20 // total over all offered files
+)
+
 // editField is an agent-written text field the owner can change. Edits of
-// text the gate posts itself can be approved; edits of pushed commits can
-// only be sent back to the agent with a denial.
+// text the gate posts itself can be approved; edits of pushed commits and
+// files can only be sent back to the agent with a denial.
 type editField struct {
 	Name      string // api.Field* constant
 	Commit    string // FieldMessage: the commit
+	Path      string // FieldFile: the file
 	Label     string
 	Value     string // as submitted by the agent
 	Multiline bool
@@ -25,17 +37,32 @@ type editField struct {
 
 // FormName is the decision-form field that carries the owner's version.
 func (f editField) FormName() string {
-	if f.Commit != "" {
+	switch {
+	case f.Commit != "":
 		return "edit_" + f.Name + "_" + f.Commit
+	case f.Path != "":
+		return "edit_" + f.Name + "_" + f.Path
 	}
 	return "edit_" + f.Name
 }
 
-// normalize maps a submitted value to the form it is compared and stored in.
-// Browsers submit textarea line breaks as CRLF. Git strips trailing blank
-// lines from commit messages, so they do not count as a change there.
+// Rows is the textarea height for the field.
+func (f editField) Rows() int {
+	switch f.Name {
+	case api.FieldMessage:
+		return 6
+	case api.FieldFile:
+		return 24
+	}
+	return 12
+}
+
+// normalize maps a value to the form it is compared in. Browsers submit
+// textarea line breaks as CRLF and turn lone CRs into line breaks. Git strips
+// trailing blank lines from commit messages, so they do not count as a change
+// there.
 func (f editField) normalize(v string) string {
-	v = strings.ReplaceAll(v, "\r\n", "\n")
+	v = strings.ReplaceAll(strings.ReplaceAll(v, "\r\n", "\n"), "\r", "\n")
 	if f.Name == api.FieldMessage {
 		v = strings.TrimRight(v, " \t\n")
 	}
@@ -60,12 +87,13 @@ func (s *Server) editableFields(ctx context.Context, r *request) ([]editField, e
 	}
 	switch r.Kind {
 	case api.KindPush:
-		// A tag object names its commit, so commits under a tag are not
-		// offered for rewording.
-		if r.Pinned.Tag || r.Pinned.Delete || len(r.Pinned.Commits) == 0 {
+		// A tag object names its commit, so nothing under a tag is offered
+		// for editing.
+		if r.Pinned.Tag || r.Pinned.Delete || r.Pinned.Peeled == "" {
 			return nil, nil
 		}
-		msgs, err := s.commitMessages(ctx, s.receiveDir(r.ID), r.Pinned.Commits)
+		recv := s.recvGit(ctx, r, nil)
+		msgs, err := commitMessages(recv, r.Pinned.Commits)
 		if err != nil {
 			return nil, err
 		}
@@ -75,7 +103,11 @@ func (s *Server) editableFields(ctx context.Context, r *request) ([]editField, e
 			f.Value = f.normalize(msgs[c])
 			out = append(out, f)
 		}
-		return out, nil
+		files, err := editableFiles(recv, r.Pinned.Base, r.Pinned.Peeled)
+		if err != nil {
+			return nil, err
+		}
+		return append(out, files...), nil
 	case api.KindPRCreate, api.KindIssueCreate:
 		return []editField{title, body}, nil
 	case api.KindPREdit:
@@ -99,6 +131,104 @@ func (s *Server) editableFields(ctx context.Context, r *request) ([]editField, e
 		}, nil
 	}
 	return nil, nil
+}
+
+// recvGit runs git in the receive repository of push r, which sees the
+// repository cache's objects too. env adds variables.
+func (s *Server) recvGit(ctx context.Context, r *request, env []string) gitFn {
+	env = append([]string{"GIT_ALTERNATE_OBJECT_DIRECTORIES=" + filepath.Join(s.cacheDir(r.RepoID), "objects")}, env...)
+	dir := s.receiveDir(r.ID)
+	return func(stdin io.Reader, args ...string) ([]byte, error) { return s.git(ctx, dir, env, stdin, args...) }
+}
+
+// editableFiles returns the regular text files that differ between base
+// and tip, with their content at tip, in path order, within the size limits.
+func editableFiles(recv gitFn, base, tip string) ([]editField, error) {
+	if base == "" {
+		base = emptyTree(recv)
+	}
+	out, err := recv(nil, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", base, tip)
+	if err != nil {
+		return nil, err
+	}
+	var files []editField
+	var oids []string
+	parts := bytes.Split(out, []byte{0})
+	for i := 0; i+1 < len(parts); i += 2 {
+		// :old-mode new-mode old-oid new-oid status NUL path NUL
+		meta := strings.Fields(strings.TrimPrefix(string(parts[i]), ":"))
+		if len(meta) != 5 || meta[4] == "D" || (meta[1] != "100644" && meta[1] != "100755") {
+			continue
+		}
+		path := string(parts[i+1])
+		files = append(files, editField{Name: api.FieldFile, Path: path, Label: path, Multiline: true})
+		oids = append(oids, meta[3])
+	}
+	objs, err := catBatch(recv, oids)
+	if err != nil {
+		return nil, err
+	}
+	total := 0
+	var editable []editField
+	for i, f := range files {
+		data := objs[i]
+		if len(data) > maxEditFile || total+len(data) > maxEditFiles || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+			continue
+		}
+		total += len(data)
+		f.Value = string(data)
+		editable = append(editable, f)
+	}
+	return editable, nil
+}
+
+// catBatch returns the contents of objects, in order.
+func catBatch(recv gitFn, oids []string) ([][]byte, error) {
+	if len(oids) == 0 {
+		return nil, nil
+	}
+	out, err := recv(strings.NewReader(strings.Join(oids, "\n")+"\n"), "cat-file", "--batch")
+	if err != nil {
+		return nil, err
+	}
+	objs := make([][]byte, 0, len(oids))
+	for len(out) > 0 {
+		nl := bytes.IndexByte(out, '\n')
+		if nl < 0 {
+			return nil, fmt.Errorf("truncated cat-file output")
+		}
+		f := strings.Fields(string(out[:nl]))
+		if len(f) != 3 {
+			return nil, fmt.Errorf("unexpected cat-file output %q", out[:nl])
+		}
+		size, err := strconv.Atoi(f[2])
+		if err != nil || nl+1+size > len(out) {
+			return nil, fmt.Errorf("unexpected cat-file output %q", out[:nl])
+		}
+		objs = append(objs, out[nl+1:nl+1+size])
+		out = out[min(nl+2+size, len(out)):]
+	}
+	if len(objs) != len(oids) {
+		return nil, fmt.Errorf("cat-file returned %d of %d objects", len(objs), len(oids))
+	}
+	return objs, nil
+}
+
+// commitMessages returns the raw messages of commits.
+func commitMessages(recv gitFn, commits []string) (map[string]string, error) {
+	objs, err := catBatch(recv, commits)
+	if err != nil {
+		return nil, err
+	}
+	msgs := make(map[string]string, len(commits))
+	for i, obj := range objs {
+		if j := bytes.Index(obj, []byte("\n\n")); j >= 0 {
+			msgs[commits[i]] = string(obj[j+2:])
+		} else {
+			msgs[commits[i]] = ""
+		}
+	}
+	return msgs, nil
 }
 
 // editsApprovable reports whether the gate can carry out r with the owner's
@@ -135,10 +265,7 @@ func (s *Server) parseEdits(ctx context.Context, r *request, form url.Values) ([
 		if v == f.normalize(f.Value) {
 			continue
 		}
-		name := f.Name
-		if f.Commit != "" {
-			name = "message of commit " + shortSHA(f.Commit)
-		}
+		name := editName(api.Edit{Field: f.Name, Commit: f.Commit, Path: f.Path})
 		if strings.Contains(v, "\x00") {
 			return nil, errf(400, "%s contains NUL", name)
 		}
@@ -152,6 +279,8 @@ func (s *Server) parseEdits(ctx context.Context, r *request, form url.Values) ([
 			return nil, errf(400, "%s cannot be empty", name)
 		case f.Name == api.FieldBody && r.Kind == api.KindComment && strings.TrimSpace(v) == "":
 			return nil, errf(400, "comment body cannot be empty")
+		case f.Name == api.FieldFile && len(v) > 4*maxEditFile:
+			return nil, errf(400, "%s is too large", name)
 		}
 		if f.Name == api.FieldBody {
 			for _, m := range rePlaceholder.FindAllStringSubmatch(v, -1) {
@@ -160,9 +289,64 @@ func (s *Server) parseEdits(ctx context.Context, r *request, form url.Values) ([
 				}
 			}
 		}
-		edits = append(edits, api.Edit{Field: f.Name, Commit: f.Commit, Submitted: f.Value, Edited: v})
+		// A file keeps its CRLF line endings.
+		if f.Name == api.FieldFile && strings.Contains(f.Value, "\r\n") {
+			v = strings.ReplaceAll(v, "\n", "\r\n")
+		}
+		edits = append(edits, api.Edit{Field: f.Name, Commit: f.Commit, Path: f.Path, Submitted: f.Value, Edited: v})
 	}
 	return edits, nil
+}
+
+// requestedPatch returns the file edits among edits as a diff against the
+// pushed commit of r.
+func (s *Server) requestedPatch(ctx context.Context, r *request, edits []api.Edit) (string, error) {
+	var files []api.Edit
+	for _, e := range edits {
+		if e.Field == api.FieldFile {
+			files = append(files, e)
+		}
+	}
+	if len(files) == 0 {
+		return "", nil
+	}
+	tmp, err := os.MkdirTemp("", "gh-gate-edit-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmp)
+	recv := s.recvGit(ctx, r, []string{"GIT_INDEX_FILE=" + filepath.Join(tmp, "index")})
+	tip := r.Pinned.Peeled
+	if _, err := recv(nil, "read-tree", tip); err != nil {
+		return "", err
+	}
+	for _, e := range files {
+		ls, err := recv(nil, "ls-tree", "-z", tip, "--", e.Path)
+		if err != nil {
+			return "", err
+		}
+		mode, _, _ := strings.Cut(string(ls), " ")
+		if mode != "100644" && mode != "100755" {
+			return "", fmt.Errorf("%s is not a regular file at %s", e.Path, tip)
+		}
+		blob, err := recv(strings.NewReader(e.Edited), "hash-object", "-w", "--stdin")
+		if err != nil {
+			return "", err
+		}
+		info := fmt.Sprintf("%s,%s,%s", mode, strings.TrimSpace(string(blob)), e.Path)
+		if _, err := recv(nil, "update-index", "--cacheinfo", info); err != nil {
+			return "", err
+		}
+	}
+	tree, err := recv(nil, "write-tree")
+	if err != nil {
+		return "", err
+	}
+	out, err := recv(nil, "diff", "--no-color", "--no-renames", "--no-ext-diff", tip, strings.TrimSpace(string(tree)))
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
 }
 
 func shortSHA(sha string) string {
@@ -170,40 +354,6 @@ func shortSHA(sha string) string {
 		return sha[:12]
 	}
 	return sha
-}
-
-// commitMessages returns the raw messages of commits in the repository at dir.
-func (s *Server) commitMessages(ctx context.Context, dir string, commits []string) (map[string]string, error) {
-	msgs := make(map[string]string, len(commits))
-	if len(commits) == 0 {
-		return msgs, nil
-	}
-	out, err := s.git(ctx, dir, nil, strings.NewReader(strings.Join(commits, "\n")+"\n"), "cat-file", "--batch")
-	if err != nil {
-		return nil, err
-	}
-	for len(out) > 0 {
-		nl := bytes.IndexByte(out, '\n')
-		if nl < 0 {
-			return nil, fmt.Errorf("truncated cat-file output")
-		}
-		f := strings.Fields(string(out[:nl]))
-		if len(f) != 3 || f[1] != "commit" {
-			return nil, fmt.Errorf("unexpected cat-file output %q", out[:nl])
-		}
-		size, err := strconv.Atoi(f[2])
-		if err != nil || nl+1+size > len(out) {
-			return nil, fmt.Errorf("unexpected cat-file output %q", out[:nl])
-		}
-		obj := out[nl+1 : nl+1+size]
-		out = out[min(nl+2+size, len(out)):]
-		if i := bytes.Index(obj, []byte("\n\n")); i >= 0 {
-			msgs[f[0]] = string(obj[i+2:])
-		} else {
-			msgs[f[0]] = ""
-		}
-	}
-	return msgs, nil
 }
 
 // requestedCheck says whether a revision made one change the owner asked
@@ -215,7 +365,8 @@ type requestedCheck struct {
 
 // checkRequested compares a revision with the changes requested on prev.
 // A requested commit message counts as made when any incoming commit of the
-// revision carries it.
+// revision carries it, and a requested file when the revision's tip holds
+// exactly that content.
 func (s *Server) checkRequested(ctx context.Context, prev, cur *request) []requestedCheck {
 	if prev.State != api.StateDenied || len(prev.Edits) == 0 {
 		return nil
@@ -229,19 +380,28 @@ func (s *Server) checkRequested(ctx context.Context, prev, cur *request) []reque
 	}
 	var out []requestedCheck
 	for _, e := range prev.Edits {
-		c := requestedCheck{Label: e.Field}
+		c := requestedCheck{Label: editName(e)}
 		switch e.Field {
 		case api.FieldMessage:
-			c.Label = fmt.Sprintf("message of commit %s: %s", shortSHA(e.Commit), firstLine(e.Edited))
+			c.Label += ": " + firstLine(e.Edited)
 			if msgs == nil {
 				msgs = map[string]bool{}
-				if m, err := s.commitMessages(ctx, s.receiveDir(cur.ID), cur.Pinned.Commits); err == nil {
-					for _, v := range m {
-						msgs[editField{Name: api.FieldMessage}.normalize(v)] = true
+				if cur.Kind == api.KindPush {
+					if m, err := commitMessages(s.recvGit(ctx, cur, nil), cur.Pinned.Commits); err == nil {
+						for _, v := range m {
+							msgs[editField{Name: api.FieldMessage}.normalize(v)] = true
+						}
 					}
 				}
 			}
 			c.Done = msgs[e.Edited]
+		case api.FieldFile:
+			if cur.Kind == api.KindPush && cur.Pinned.Peeled != "" {
+				recv := s.recvGit(ctx, cur, nil)
+				want, err1 := recv(strings.NewReader(e.Edited), "hash-object", "--stdin")
+				got, err2 := recv(nil, "rev-parse", "--verify", "-q", cur.Pinned.Peeled+":"+e.Path)
+				c.Done = err1 == nil && err2 == nil && bytes.Equal(bytes.TrimSpace(want), bytes.TrimSpace(got))
+			}
 		case api.FieldTitle:
 			c.Done = str(cur.Payload.Title) == e.Edited
 		case api.FieldBody:
@@ -261,14 +421,22 @@ func firstLine(s string) string {
 	return l
 }
 
+// editName names the field an edit changes.
+func editName(e api.Edit) string {
+	switch e.Field {
+	case api.FieldMessage:
+		return "message of commit " + shortSHA(e.Commit)
+	case api.FieldFile:
+		return "file " + e.Path
+	}
+	return e.Field
+}
+
 // editNames lists the edited fields for the audit log.
 func editNames(edits []api.Edit) string {
 	names := make([]string, len(edits))
 	for i, e := range edits {
-		names[i] = e.Field
-		if e.Commit != "" {
-			names[i] = "message of " + shortSHA(e.Commit)
-		}
+		names[i] = editName(e)
 	}
 	return strings.Join(names, ", ")
 }

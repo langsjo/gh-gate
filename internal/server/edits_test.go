@@ -306,3 +306,64 @@ func TestRequestScript(t *testing.T) {
 		t.Fatalf("scripts not limited to the gate: %q", csp)
 	}
 }
+
+func TestRequestChangesToFiles(t *testing.T) {
+	e := newEnv(t)
+	commit(t, e.work, testName, testEmail, "a.txt", "one\ntwo\nthree\n", "add a")
+	commit(t, e.work, testName, testEmail, "crlf.txt", "x\r\ny\r\n", "add crlf")
+	commit(t, e.work, testName, testEmail, "bin.dat", "a\x00b", "add binary")
+	commit(t, e.work, testName, testEmail, "big.txt", strings.Repeat("big\n", maxEditFile/4+1), "add big")
+	id := e.submit("push", testRepo, "HEAD:main")
+	page := e.page(id)
+	for name, want := range map[string]bool{"a.txt": true, "crlf.txt": true, "bin.dat": false, "big.txt": false} {
+		if got := strings.Contains(page, `name="edit_file_`+name+`"`); got != want {
+			t.Errorf("%s offered for editing: %v", name, got)
+		}
+	}
+	edited := url.Values{"edit_file_a.txt": {"one\r\n2\r\nthree\r\n"}, "edit_file_crlf.txt": {"x\r\nY\r\n"}}
+	if code := e.decide(id, "approve", edited); code != http.StatusBadRequest {
+		t.Fatalf("approve with file edits: %d", code)
+	}
+	if code := e.decide(id, "deny", edited); code != http.StatusSeeOther {
+		t.Fatalf("deny: %d", code)
+	}
+	code, out := e.wait(id)
+	if code != 1 || !strings.Contains(out, "file changes:\n") || !strings.Contains(out, "  -two\n  +2\n") ||
+		!strings.Contains(out, fmt.Sprintf("gh-gate patch %d | git apply", id)) {
+		t.Fatalf("deny output: %d %s", code, out)
+	}
+	if page := e.page(id); !strings.Contains(page, "File changes, sent to the agent as a patch") {
+		t.Fatal("denied page lacks the patch")
+	}
+
+	code, patch, errs := e.gate("patch", fmt.Sprint(id))
+	if code != 0 {
+		t.Fatalf("patch: %d %s", code, errs)
+	}
+	patchFile := filepath.Join(t.TempDir(), "changes.patch")
+	os.WriteFile(patchFile, []byte(patch), 0o644)
+	run(t, e.work, "git", "apply", patchFile)
+	for file, want := range map[string]string{"a.txt": "one\n2\nthree\n", "crlf.txt": "x\r\nY\r\n"} {
+		if got, _ := os.ReadFile(filepath.Join(e.work, file)); string(got) != want {
+			t.Fatalf("%s after git apply: %q", file, got)
+		}
+	}
+	run(t, e.work, "git", "-c", "user.name="+testName, "-c", "user.email="+testEmail, "commit", "-q", "-am", "apply requested changes")
+	rev := e.submit("push", testRepo, "HEAD:main", "--revises", fmt.Sprint(id))
+	page = e.page(rev)
+	for _, want := range []string{"made: file a.txt", "made: file crlf.txt"} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("revision page lacks %q", want)
+		}
+	}
+	// Unchanged contents, as browsers submit them, do not block approval.
+	if code := e.decide(rev, "approve", url.Values{"edit_file_a.txt": {"one\r\n2\r\nthree\r\n"}}); code != http.StatusSeeOther {
+		t.Fatalf("approve revision: %d", code)
+	}
+	if code, out := e.wait(rev); code != 0 {
+		t.Fatalf("revision: %d %s", code, out)
+	}
+	if code, _, _ := e.gate("patch", fmt.Sprint(rev)); code != 1 {
+		t.Fatalf("patch of a request without file changes: %d", code)
+	}
+}
