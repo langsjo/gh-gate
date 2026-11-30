@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -291,6 +292,29 @@ func utf8Encoding(header []byte) bool {
 	return true
 }
 
+// patchIDs maps each of commits that changes files to its stable patch id.
+func patchIDs(recv gitFn, commits []string) (map[string]string, error) {
+	ids := map[string]string{}
+	if len(commits) == 0 {
+		return ids, nil
+	}
+	log, err := recv(strings.NewReader(strings.Join(commits, "\n")+"\n"), "log", "--stdin", "--no-walk=unsorted",
+		"-p", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--format=commit %H")
+	if err != nil {
+		return nil, err
+	}
+	out, err := recv(bytes.NewReader(log), "patch-id", "--stable")
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range lines(out) {
+		if f := strings.Fields(l); len(f) == 2 {
+			ids[f[1]] = f[0]
+		}
+	}
+	return ids, nil
+}
+
 // approvableEdits returns the owner's edits on an approve form, refusing
 // edits the gate cannot carry out.
 func (s *Server) approvableEdits(ctx context.Context, r *request, form url.Values) ([]api.Edit, error) {
@@ -440,12 +464,12 @@ type requestedCheck struct {
 }
 
 // checkRequested compares a revision with the changes requested on prev.
-// Requested commit messages count as made when, for each message, the
-// revision has at least as many more incoming commits carrying it than the
-// denied request as the owner asked for, so reordering or an unrelated commit
-// that already had the message does not count. A requested
-// file counts as made when the revision's tip holds exactly that content as
-// a regular file.
+// A requested commit message counts as made when an incoming commit of the
+// revision with the same changes as the commit it was requested for (by
+// patch id) carries it, so reordered, swapped or unrelated commits do not
+// count. Without such a commit, the commit at the same position counts when
+// both requests push as many commits. A requested file counts as made when the revision's tip holds
+// exactly that content as a regular file.
 func (s *Server) checkRequested(ctx context.Context, prev, cur *request) []requestedCheck {
 	if prev.State != api.StateDenied || len(prev.Edits) == 0 || !sameTarget(prev, cur) {
 		return nil
@@ -472,40 +496,27 @@ func (s *Server) checkRequested(ctx context.Context, prev, cur *request) []reque
 		}
 		return ""
 	}
-	// messages returns the normalized messages of r's incoming commits.
-	messages := func(r *request, whose string) ([]string, string) {
-		if why := objects(r, whose); why != "" {
-			return nil, why
-		}
-		m, err := commitMessages(s.recvGit(ctx, r, nil), r.Pinned.Commits)
-		if err != nil {
-			return nil, "the commits of " + whose + " cannot be read"
-		}
-		var out []string
-		for _, c := range r.Pinned.Commits {
-			out = append(out, norm(api.FieldMessage, m[c]))
-		}
-		return out, ""
-	}
-	count := func(list []string, v string) (n int) {
-		for _, x := range list {
-			if x == v {
-				n++
-			}
-		}
-		return n
-	}
-	asked := map[string]int{}
-	for _, e := range prev.Edits {
-		if e.Field == api.FieldMessage {
-			asked[e.Edited]++
-		}
-	}
-	var curMsgs, prevMsgs []string
+	// prevIDs and curIDs map incoming commits to patch ids; curMsgs maps the
+	// revision's incoming commits to their normalized messages.
+	var prevIDs, curIDs, curMsgs map[string]string
 	msgsWhy := ""
-	if len(asked) > 0 {
-		if curMsgs, msgsWhy = messages(cur, "the revision"); msgsWhy == "" {
-			prevMsgs, msgsWhy = messages(prev, "the denied request")
+	if slices.ContainsFunc(prev.Edits, func(e api.Edit) bool { return e.Field == api.FieldMessage }) {
+		if msgsWhy = objects(cur, "the revision"); msgsWhy == "" {
+			msgsWhy = objects(prev, "the denied request")
+		}
+		if msgsWhy == "" {
+			var err error
+			prevIDs, err = patchIDs(s.recvGit(ctx, prev, nil), prev.Pinned.Commits)
+			recv := s.recvGit(ctx, cur, nil)
+			if err == nil {
+				curIDs, err = patchIDs(recv, cur.Pinned.Commits)
+			}
+			if err == nil {
+				curMsgs, err = commitMessages(recv, cur.Pinned.Commits)
+			}
+			if err != nil {
+				msgsWhy = "the commits cannot be read"
+			}
 		}
 	}
 	var out []requestedCheck
@@ -514,8 +525,29 @@ func (s *Server) checkRequested(ctx context.Context, prev, cur *request) []reque
 		switch e.Field {
 		case api.FieldMessage:
 			c.Label += ": " + firstLine(e.Edited)
-			c.Unknown = msgsWhy
-			c.Done = msgsWhy == "" && count(curMsgs, e.Edited)-count(prevMsgs, e.Edited) >= asked[e.Edited]
+			if c.Unknown = msgsWhy; c.Unknown != "" {
+				break
+			}
+			id := prevIDs[e.Commit]
+			var match []string
+			for _, rc := range cur.Pinned.Commits {
+				if curIDs[rc] == id {
+					match = append(match, rc)
+				}
+			}
+			// A commit amended with other changes too is matched by its
+			// position when both requests push as many commits.
+			if i := slices.Index(prev.Pinned.Commits, e.Commit); len(match) == 0 && i >= 0 && len(prev.Pinned.Commits) == len(cur.Pinned.Commits) {
+				match = []string{cur.Pinned.Commits[i]}
+			}
+			if len(match) == 0 {
+				c.Unknown = "no incoming commit of the revision has the same changes"
+			}
+			for _, rc := range match {
+				if m, ok := curMsgs[rc]; ok && norm(e.Field, m) == e.Edited {
+					c.Done = true
+				}
+			}
 		case api.FieldFile:
 			if c.Unknown = objects(cur, "the revision"); c.Unknown != "" {
 				break
@@ -529,10 +561,11 @@ func (s *Server) checkRequested(ctx context.Context, prev, cur *request) []reque
 		case api.FieldBody:
 			// A PR edit without a body leaves the body as it is.
 			c.Done = !(cur.Kind == api.KindPREdit && cur.Payload.Body == nil) && norm(e.Field, str(cur.Payload.Body)) == e.Edited
+		// A rebase merge makes no merge commit to carry them.
 		case api.FieldCommitTitle:
-			c.Done = cur.Payload.CommitTitle == e.Edited
+			c.Done = cur.Payload.Method != "rebase" && cur.Payload.CommitTitle == e.Edited
 		case api.FieldCommitMessage:
-			c.Done = norm(e.Field, cur.Payload.CommitMessage) == e.Edited
+			c.Done = cur.Payload.Method != "rebase" && norm(e.Field, cur.Payload.CommitMessage) == e.Edited
 		}
 		out = append(out, c)
 	}

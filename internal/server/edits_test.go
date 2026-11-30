@@ -146,6 +146,18 @@ func TestOwnerEditsMerge(t *testing.T) {
 	if !strings.Contains(merge, `"commit_title":"Squashed feature"`) || strings.Contains(merge, "commit_message") {
 		t.Fatalf("merge body %s", merge)
 	}
+
+	// A rebase merge makes no commit to carry a requested title.
+	e.pushBranch("feature2")
+	pr = e.submit("pr", "create", testRepo, "--base", "main", "--head", "feature2", "--title", "T2")
+	e.approve(pr)
+	e.wait(pr)
+	id = e.submit("pr", "merge", testRepo, "2", "--method", "squash")
+	e.decide(id, "deny", url.Values{"edit_commit_title": {"Better"}})
+	rev := e.submit("pr", "merge", testRepo, "2", "--method", "rebase", "--commit-title", "Better", "--revises", fmt.Sprint(id))
+	if page := e.page(rev); !strings.Contains(page, `class="req-missing">not made: commit_title`) {
+		t.Fatal("rebase revision credited with the requested title")
+	}
 }
 
 func TestOwnerEditDropsAttachment(t *testing.T) {
@@ -594,27 +606,42 @@ func TestEditorsPastPreview(t *testing.T) {
 	}
 }
 
-func TestRequestedSameMessageTwice(t *testing.T) {
+func TestRequestedMessagesMatchCommits(t *testing.T) {
 	e := newEnv(t)
 	base := e.remoteTip("refs/heads/main")
-	c1 := commit(t, e.work, testName, testEmail, "a.txt", "a\n", "a")
-	c2 := commit(t, e.work, testName, testEmail, "b.txt", "b\n", "b")
+	c1 := commit(t, e.work, testName, testEmail, "a.txt", "a\n", "A")
+	c2 := commit(t, e.work, testName, testEmail, "b.txt", "b\n", "B")
 	id := e.submit("push", testRepo, "HEAD:main")
-	e.decide(id, "deny", url.Values{"edit_message_" + c1: {"Same"}, "edit_message_" + c2: {"Same"}})
-	revise := func(m1, m2 string) string {
+	e.decide(id, "deny", url.Values{"edit_message_" + c1: {"B"}, "edit_message_" + c2: {"A"}})
+	revise := func(commits ...[3]string) string {
 		run(t, e.work, "git", "reset", "-q", "--hard", base)
-		commit(t, e.work, testName, testEmail, "a.txt", "a\n", m1)
-		commit(t, e.work, testName, testEmail, "b.txt", "b\n", m2)
+		for _, c := range commits {
+			commit(t, e.work, testName, testEmail, c[0], c[1], c[2])
+		}
 		rev := e.submit("push", testRepo, "HEAD:main", "--revises", fmt.Sprint(id))
 		page := e.page(rev)
 		e.decide(rev, "deny", nil)
 		return page
 	}
-	if page := revise("Same", "b"); strings.Contains(page, `class="req-done"`) {
-		t.Fatal("one reword credited for two requested ones")
+	made := func(page string) int { return strings.Count(page, `class="req-done">made: message of commit`) }
+	// Unrelated commits carrying the requested messages do not make them.
+	if page := revise([3]string{"a.txt", "a\n", "A"}, [3]string{"b.txt", "b\n", "B"}, [3]string{"c.txt", "c\n", "B"}, [3]string{"d.txt", "d\n", "A"}); made(page) != 0 {
+		t.Fatal("unrelated commits credited with the rewords")
 	}
-	if page := revise("Same", "Same"); strings.Count(page, `class="req-done">made: message of commit`) != 2 {
-		t.Fatal("both rewords not credited")
+	if page := revise([3]string{"a.txt", "a\n", "B"}, [3]string{"b.txt", "b\n", "B"}); made(page) != 1 {
+		t.Fatal("one reword not credited once")
+	}
+	// Swapped messages are both made.
+	if page := revise([3]string{"a.txt", "a\n", "B"}, [3]string{"b.txt", "b\n", "A"}); made(page) != 2 {
+		t.Fatal("swapped messages not credited")
+	}
+	// A commit whose changes differ is matched by position, and cannot be
+	// matched once the commits differ in number.
+	if page := revise([3]string{"a.txt", "a2\n", "B"}, [3]string{"b.txt", "b\n", "A"}); made(page) != 2 {
+		t.Fatal("amended commit not matched by position")
+	}
+	if page := revise([3]string{"a.txt", "a2\n", "B"}); !strings.Contains(page, "not checked (no incoming commit of the revision has the same changes)") {
+		t.Fatal("unmatched commit not marked as unchecked")
 	}
 }
 
