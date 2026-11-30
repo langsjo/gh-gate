@@ -528,17 +528,22 @@ func (s *Server) checkRequested(ctx context.Context, prev, cur *request) []reque
 			if c.Unknown = msgsWhy; c.Unknown != "" {
 				break
 			}
-			id := prevIDs[e.Commit]
+			// Commits without changes, such as merges, have no patch id.
 			var match []string
-			for _, rc := range cur.Pinned.Commits {
-				if curIDs[rc] == id {
-					match = append(match, rc)
+			if id := prevIDs[e.Commit]; id != "" {
+				for _, rc := range cur.Pinned.Commits {
+					if curIDs[rc] == id {
+						match = append(match, rc)
+					}
 				}
 			}
 			// A commit amended with other changes too is matched by its
-			// position when both requests push as many commits.
+			// position when both requests push as many commits, unless the
+			// commit there has the changes of another commit of prev.
 			if i := slices.Index(prev.Pinned.Commits, e.Commit); len(match) == 0 && i >= 0 && len(prev.Pinned.Commits) == len(cur.Pinned.Commits) {
-				match = []string{cur.Pinned.Commits[i]}
+				if rc := cur.Pinned.Commits[i]; curIDs[rc] == "" || !slices.ContainsFunc(prev.Pinned.Commits, func(pc string) bool { return prevIDs[pc] == curIDs[rc] }) {
+					match = []string{rc}
+				}
 			}
 			if len(match) == 0 {
 				c.Unknown = "no incoming commit of the revision has the same changes"

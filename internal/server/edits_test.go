@@ -643,6 +643,44 @@ func TestRequestedMessagesMatchCommits(t *testing.T) {
 	if page := revise([3]string{"a.txt", "a2\n", "B"}); !strings.Contains(page, "not checked (no incoming commit of the revision has the same changes)") {
 		t.Fatal("unmatched commit not marked as unchecked")
 	}
+	// The commit at a position does not stand in when its changes are
+	// another requested commit's.
+	if page := revise([3]string{"b.txt", "b\n", "B"}, [3]string{"a.txt", "a2\n", "A"}); made(page) != 0 {
+		t.Fatal("reordered commit credited by position")
+	}
+}
+
+func TestRequestedMessagesOfMerges(t *testing.T) {
+	e := newEnv(t)
+	base := e.remoteTip("refs/heads/main")
+	git := func(args ...string) string {
+		return run(t, e.work, append([]string{"git", "-c", "user.name=" + testName, "-c", "user.email=" + testEmail}, args...)...)
+	}
+	// merges builds two merges of side branches onto base, with the given
+	// messages, and returns their commits.
+	merges := func(m1, m2 string) (string, string) {
+		git("checkout", "-q", "-B", "main", base)
+		var out [2]string
+		for i, m := range []string{m1, m2} {
+			side := fmt.Sprint("side", i)
+			git("checkout", "-q", "-B", side, base)
+			commit(t, e.work, testName, testEmail, side+".txt", side+"\n", side)
+			git("checkout", "-q", "main")
+			git("merge", "-q", "--no-ff", "-m", m, side)
+			out[i] = git("rev-parse", "HEAD")
+		}
+		return out[0], out[1]
+	}
+	m1, _ := merges("Merge one", "Merge two")
+	id := e.submit("push", testRepo, "HEAD:main")
+	e.decide(id, "deny", url.Values{"edit_message_" + m1: {"Better"}})
+	// Rewording the other merge does not make the change.
+	merges("Merge one", "Better")
+	commit(t, e.work, testName, testEmail, "extra.txt", "extra\n", "extra")
+	rev := e.submit("push", testRepo, "HEAD:main", "--revises", fmt.Sprint(id))
+	if page := e.page(rev); strings.Contains(page, `class="req-done"`) {
+		t.Fatal("reword of another merge credited")
+	}
 }
 
 func TestNonUTF8CommitMessage(t *testing.T) {
