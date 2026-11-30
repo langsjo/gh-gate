@@ -610,10 +610,14 @@ func requestTarget(r *request) string {
 	case api.KindPush:
 		return r.Payload.Ref
 	case api.KindPRCreate:
-		if r.Payload.Base != nil && r.Payload.Head != "" {
-			return r.Payload.Head + " -> " + *r.Payload.Base
+		t := r.Payload.Head
+		if r.Payload.Base != nil && t != "" {
+			t += " -> " + *r.Payload.Base
 		}
-		return r.Payload.Head
+		if r.Payload.Ref != "" {
+			t += ", pushes the head"
+		}
+		return t
 	case api.KindPREdit, api.KindPRDraft, api.KindPRMerge:
 		return fmt.Sprintf("PR #%d", r.Payload.Number)
 	case api.KindIssueEdit:
@@ -693,7 +697,7 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 		atts = append(atts, attachmentView{a, fmt.Sprintf("/attachments/%d/%d", r.ID, a.Idx), strings.HasPrefix(a.ContentType, "video/")})
 	}
 	data["Attachments"] = atts
-	if r.Kind == api.KindPush && !r.Pinned.Delete && r.Pinned.New != "" {
+	if r.pushes() && r.Pinned.New != "" {
 		data["Commits"] = s.showCommits(ctx, r.ID, r.Pinned.Commits, true)
 		data["Displaced"] = s.showCommits(ctx, r.ID, r.Pinned.Displaced, false)
 		data["NetDiff"] = s.netDiff(ctx, r.ID, r.Pinned.Base, r.Pinned.Peeled)
@@ -704,10 +708,10 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 	if r.Revises != 0 {
 		if prev, err := s.getRequest(ctx, r.Revises); err == nil {
 			data["Prev"] = prev
-			switch {
-			case r.Kind == api.KindPush && prev.Pinned.Peeled != "" && r.Pinned.Peeled != "":
+			if prev.Pinned.Peeled != "" && r.Pinned.Peeled != "" {
 				data["RangeDiff"] = s.rangeDiff(ctx, prev, r)
-			case r.Kind != api.KindPush:
+			}
+			if r.Kind != api.KindPush {
 				type change struct {
 					Field string
 					Diff  []diffLine

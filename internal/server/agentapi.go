@@ -317,32 +317,31 @@ func (s *Server) create(ctx context.Context, who identity, cr *api.CreateRequest
 		if err := s.refreshCache(ctx, repo.ID, cr.Repo); err != nil {
 			return nil, err
 		}
-		old := s.revParse(ctx, s.cacheDir(repo.ID), p.Ref)
 		if p.Delete {
+			old := s.revParse(ctx, s.cacheDir(repo.ID), p.Ref)
 			if old == "" {
 				return nil, errf(400, "%s does not exist on GitHub", p.Ref)
 			}
 			req.Pinned = Pinned{Old: old, Delete: true, Tag: strings.HasPrefix(p.Ref, "refs/tags/")}
 			break
 		}
-		req.State = api.StateReserved
-		req.ExpiresAt = s.now().Add(s.cfg.ReservationExpiry)
-		defaultTip := ""
-		if repo.DefaultBranch != "" {
-			defaultTip = s.revParse(ctx, s.cacheDir(repo.ID), "refs/heads/"+repo.DefaultBranch+"^{commit}")
-		}
-		seed, err := s.pickSeed(ctx, s.cacheDir(repo.ID), cr.Bases)
-		if err != nil {
+		if rs, err = s.reserve(ctx, req, repo.ID, repo.DefaultBranch, cr.Bases); err != nil {
 			return nil, err
 		}
-		rs = &receiveSettings{Ref: p.Ref, Old: old, Force: p.Force, Cache: s.cacheDir(repo.ID), Default: defaultTip, Seed: seed}
 
 	case api.KindPRCreate:
+		if str(p.Base) == "" && repo.DefaultBranch != "" {
+			b := repo.DefaultBranch
+			p.Base, req.Payload.Base = &b, &b
+		}
 		if strings.TrimSpace(str(p.Title)) == "" || str(p.Base) == "" || p.Head == "" {
 			return nil, errf(400, "pr create needs title, base and head")
 		}
-		if p.Number != 0 || p.State != nil || p.Method != "" || p.Ref != "" || p.Grant != nil {
+		if p.Number != 0 || p.State != nil || p.Method != "" || p.Delete || p.Grant != nil {
 			return nil, errf(400, "unexpected fields for pr create")
+		}
+		if p.Force && p.Ref == "" {
+			return nil, errf(400, "force applies only when the request pushes the head branch")
 		}
 		if !validBranch(*p.Base) {
 			return nil, errf(400, "invalid base branch %q", *p.Base)
@@ -352,6 +351,25 @@ func (s *Server) create(ctx context.Context, who identity, cr *api.CreateRequest
 			return nil, errf(400, "base branch %s: %v", *p.Base, err)
 		}
 		req.Pinned.BaseRef, req.Pinned.BaseSHA = *p.Base, base
+		if p.Head == *p.Base {
+			return nil, errf(400, "head and base are both %s; a PR needs a separate head branch", p.Head)
+		}
+		if p.Ref != "" {
+			// The head branch is pushed on approval, before the PR is created.
+			if !validBranch(p.Head) || p.Ref != "refs/heads/"+p.Head {
+				return nil, errf(400, "a pushed head must be a branch of %s, with ref refs/heads/<head>", cr.Repo)
+			}
+			l := lockFor(&s.repoLocks, repo.ID)
+			l.Lock()
+			defer l.Unlock()
+			if err := s.refreshCache(ctx, repo.ID, cr.Repo); err != nil {
+				return nil, err
+			}
+			if rs, err = s.reserve(ctx, req, repo.ID, *p.Base, cr.Bases); err != nil {
+				return nil, err
+			}
+			break
+		}
 		if owner, branch, fork := strings.Cut(p.Head, ":"); fork {
 			if !reForkOwner.MatchString(owner) || !validBranch(branch) {
 				return nil, errf(400, "head must be branch or fork-owner:branch")
@@ -365,7 +383,7 @@ func (s *Server) create(ctx context.Context, who identity, cr *api.CreateRequest
 			}
 			head, err := s.gh.branchSHA(ctx, repo.ID, p.Head)
 			if err != nil {
-				return nil, errf(400, "head branch %s: %v", p.Head, err)
+				return nil, errf(400, "head branch %s: %v (add --push to push it with this request)", p.Head, err)
 			}
 			req.Pinned.HeadSHA = head
 		}
@@ -468,6 +486,25 @@ func (s *Server) create(ctx context.Context, who identity, cr *api.CreateRequest
 		s.afterPending(ctx, req.ID)
 	}
 	return s.view(ctx, req.ID)
+}
+
+// reserve turns req into an upload reservation for its push to
+// req.Payload.Ref. A new branch's net diff starts at its merge base with
+// diffBase. The caller holds the repository lock and has refreshed the cache.
+func (s *Server) reserve(ctx context.Context, req *request, repoID int64, diffBase string, bases []string) (*receiveSettings, error) {
+	cache := s.cacheDir(repoID)
+	req.State = api.StateReserved
+	req.ExpiresAt = s.now().Add(s.cfg.ReservationExpiry)
+	defaultTip := ""
+	if diffBase != "" {
+		defaultTip = s.revParse(ctx, cache, "refs/heads/"+diffBase+"^{commit}")
+	}
+	seed, err := s.pickSeed(ctx, cache, bases)
+	if err != nil {
+		return nil, err
+	}
+	p := req.Payload
+	return &receiveSettings{Ref: p.Ref, Old: s.revParse(ctx, cache, p.Ref), Force: p.Force, Cache: cache, Default: defaultTip, Seed: seed}, nil
 }
 
 var reOID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
@@ -651,6 +688,9 @@ func (s *Server) finalizePush(ctx context.Context, id int64) error {
 		s.notifyChange()
 		return nil
 	}
+	if r.Kind == api.KindPRCreate {
+		pinned.BaseRef, pinned.BaseSHA, pinned.HeadSHA = r.Pinned.BaseRef, r.Pinned.BaseSHA, pinned.New
+	}
 	r.Pinned = pinned
 	r.State = api.StatePending
 	r.ExpiresAt = s.now().Add(s.cfg.RequestExpiry)
@@ -818,7 +858,7 @@ func (s *Server) handleGit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req, err := s.getRequest(r.Context(), id)
-	if err != nil || req.RequesterID != who.ID || req.Kind != api.KindPush {
+	if err != nil || req.RequesterID != who.ID || !req.pushes() {
 		http.NotFound(w, r)
 		return
 	}

@@ -37,6 +37,10 @@ Components:
   `--force`, refuses anything that is not a fast-forward of the current tip.
   On approval the gate pushes the exact object with
   `--force-with-lease=<ref>:<tip shown at request time>`.
+- `pr create --push` pushes the head branch the same way and creates the PR
+  from it under one approval. The request page shows the push
+  and the PR; on approval the gate pushes first and creates the PR only if the
+  push succeeded.
 - The request page shows the trusted requester identity, the agent-written
   fields (marked untrusted), and the payload: incoming commits with diffs,
   displaced commits, the net diff, and banners for force updates, deletions,
@@ -60,7 +64,9 @@ Components:
   is bound to one API key and repository id, optionally also to the
   agent-written thread, project or model, and expires. Push grants
   cover fast-forwards without workflow changes unless force, deletion or
-  workflow changes are opted in.
+  workflow changes are opted in. A `pr create` that pushes its head runs
+  under grants only when a PR-creation grant and a push grant for the head
+  branch both match.
 
 ## Installation
 
@@ -205,7 +211,8 @@ Commands that create a request require `--thread`, `--project`, `--why` and
 
 ```
 push <owner/repo> <src>:<dst> [--force]       # ":<dst>" deletes; tags keep their tag object
-pr create <owner/repo> --base B --head H --title T [--body B | --body-file F] [--draft] [--attach FILE[#alt]]...
+pr create <owner/repo> [--base B] [--head H] [--push [--force]] --title T [--body B | --body-file F] [--draft] [--attach FILE[#alt]]...
+                                              # --head: current branch, --base: default branch; --push pushes the head first
 pr edit <owner/repo> <n> [--title T] [--body ... ] [--base B] [--close | --reopen] [--attach ...]
 pr edit <owner/repo> <n> --draft | --ready
 pr merge <owner/repo> <n> --method merge|squash|rebase [--commit-title T] [--commit-message M]

@@ -69,20 +69,25 @@ func (s *Server) insertGrant(ctx context.Context, x execer, t *api.GrantTerms, r
 	return id, nil
 }
 
-// grantCovers reports whether one grant covers every effect of a request.
-// The request's flags are the server-derived ones pinned for execution.
-func grantCovers(g *grant, r *request) bool {
+// grantApplies reports whether g is bound to the requester, repository and
+// agent-written fields of r.
+func grantApplies(g *grant, r *request) bool {
 	if g.RequesterID != r.RequesterID || g.RepoID != r.RepoID {
 		return false
 	}
-	if (g.Thread != "" && g.Thread != r.Fields.Thread) || (g.Project != "" && g.Project != r.Fields.Project) || (g.Model != "" && g.Model != r.Fields.Model) {
+	return (g.Thread == "" || g.Thread == r.Fields.Thread) && (g.Project == "" || g.Project == r.Fields.Project) && (g.Model == "" || g.Model == r.Fields.Model)
+}
+
+// grantCovers reports whether one grant covers every effect of a request.
+// The request's flags are the server-derived ones pinned for execution.
+func grantCovers(g *grant, r *request) bool {
+	if !grantApplies(g, r) {
 		return false
 	}
 	p := r.Payload
 	switch g.Kind {
 	case api.GrantPush:
-		return r.Kind == api.KindPush && p.Ref == g.Ref && !r.Pinned.Tag &&
-			(!r.Pinned.Force || g.AllowForce) && (!r.Pinned.Delete || g.AllowDelete) && (!r.Pinned.Workflows || g.AllowWorkflows)
+		return r.Kind == api.KindPush && pushCovered(g, r)
 	case api.GrantComment:
 		return r.Kind == api.KindComment && p.Number == g.Number
 	case api.GrantEdit:
@@ -93,11 +98,47 @@ func grantCovers(g *grant, r *request) bool {
 			return p.Number == g.Number
 		}
 	case api.GrantPRCreate:
-		return r.Kind == api.KindPRCreate
+		return r.Kind == api.KindPRCreate && p.Ref == ""
 	case api.GrantIssueCreate:
 		return r.Kind == api.KindIssueCreate
 	}
 	return false
+}
+
+// pushCovered reports whether push grant g covers the push of r.
+func pushCovered(g *grant, r *request) bool {
+	return g.Kind == api.GrantPush && r.Payload.Ref == g.Ref && !r.Pinned.Tag &&
+		(!r.Pinned.Force || g.AllowForce) && (!r.Pinned.Delete || g.AllowDelete) && (!r.Pinned.Workflows || g.AllowWorkflows)
+}
+
+// grantsCover returns the grants that together cover every effect of r, or
+// nil. A PR creation that pushes its head needs a pr-create grant and a push
+// grant for the head branch; the pr-create grant comes first.
+func grantsCover(grants []*grant, r *request) []*grant {
+	if r.Kind != api.KindPRCreate || r.Payload.Ref == "" {
+		for _, g := range grants {
+			if grantCovers(g, r) {
+				return []*grant{g}
+			}
+		}
+		return nil
+	}
+	var create, push *grant
+	for _, g := range grants {
+		if !grantApplies(g, r) {
+			continue
+		}
+		switch {
+		case create == nil && g.Kind == api.GrantPRCreate:
+			create = g
+		case push == nil && pushCovered(g, r):
+			push = g
+		}
+	}
+	if create == nil || push == nil {
+		return nil
+	}
+	return []*grant{create, push}
 }
 
 // termsFor derives the grant that would cover requests like r, or nil when no
@@ -113,7 +154,7 @@ func termsFor(r *request) *api.GrantTerms {
 		t.Kind, t.Number = api.GrantComment, p.Number
 	case r.Kind == api.KindPREdit && p.Base == nil && p.State == nil, r.Kind == api.KindIssueEdit:
 		t.Kind, t.Number = api.GrantEdit, p.Number
-	case r.Kind == api.KindPRCreate:
+	case r.Kind == api.KindPRCreate && p.Ref == "":
 		t.Kind = api.GrantPRCreate
 	case r.Kind == api.KindIssueCreate:
 		t.Kind = api.GrantIssueCreate

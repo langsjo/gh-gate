@@ -209,6 +209,12 @@ type request struct {
 	Edits []api.Edit
 }
 
+// pushes reports whether executing r pushes an uploaded object: a push, or
+// a PR creation that pushes its head branch first.
+func (r *request) pushes() bool {
+	return r.Kind == api.KindPush && !r.Payload.Delete || r.Kind == api.KindPRCreate && r.Payload.Ref != ""
+}
+
 // approvedPayload returns the payload with the owner's edits applied.
 func (r *request) approvedPayload() api.Payload {
 	p := r.Payload

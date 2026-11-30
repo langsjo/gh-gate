@@ -88,8 +88,8 @@ type Fields struct {
 // Payload holds the agent-supplied parameters of a request. Which fields apply
 // depends on the kind; nil pointers mean "not changed" for edits.
 type Payload struct {
-	// push
-	Ref    string `json:"ref,omitempty"` // full destination ref, refs/heads/... or refs/tags/...
+	// push, and pr-create that pushes its head branch first
+	Ref    string `json:"ref,omitempty"` // full destination ref, refs/heads/... or refs/tags/...; pr-create: refs/heads/<head>
 	Force  bool   `json:"force,omitempty"`
 	Delete bool   `json:"delete,omitempty"`
 

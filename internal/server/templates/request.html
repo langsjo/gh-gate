@@ -33,9 +33,9 @@
 {{end}}
 </div>
 
-{{if or (and (eq $r.Kind "push") (or $r.Pinned.Delete $r.Pinned.Force $r.Pinned.Tag $r.Pinned.Workflows)) (and (eq $r.Kind "pr-edit") (or $r.Payload.Base $r.Payload.State))}}
+{{if or (and $r.Payload.Ref (or $r.Pinned.Delete $r.Pinned.Force $r.Pinned.Tag $r.Pinned.Workflows)) (and (eq $r.Kind "pr-edit") (or $r.Payload.Base $r.Payload.State))}}
 <div class="banner-stack">
-{{if eq $r.Kind "push"}}
+{{if $r.Payload.Ref}}
 {{if $r.Pinned.Delete}}<div class="banner">Deletes {{$r.Payload.Ref}}</div>{{end}}
 {{if $r.Pinned.Force}}<div class="banner">Force update: not a fast-forward of the current tip</div>{{end}}
 {{if $r.Pinned.Tag}}<div class="banner">Tag</div>{{end}}
@@ -106,8 +106,9 @@
 </section>
 {{end}}
 
-{{if eq $r.Kind "push"}}
-<h2>Push to <span class="mono">{{$r.Payload.Ref}}</span></h2>
+{{if $r.Payload.Ref}}
+<h2>{{if eq $r.Kind "pr-create"}}Push the head branch to{{else}}Push to{{end}} <span class="mono">{{$r.Payload.Ref}}</span></h2>
+{{if eq $r.Kind "pr-create"}}<p class="field-hint">Approval pushes this branch, then creates the pull request below. If the push fails, no pull request is created.</p>{{end}}
 <dl class="meta-strip">
 <div><dt>Current tip (lease)</dt><dd class="sha">{{if $r.Pinned.Old}}{{$r.Pinned.Old}}{{else}}<span class="muted">(ref does not exist)</span>{{end}}</dd></div>
 {{if $r.Pinned.New}}<div><dt>New object</dt><dd class="sha">{{$r.Pinned.New}}{{if ne $r.Pinned.New $r.Pinned.Peeled}}<br><span class="muted">tag object; commit {{$r.Pinned.Peeled}}</span>{{end}}</dd></div>{{end}}
@@ -143,7 +144,11 @@
 <div><dt>Title</dt><dd><strong>{{deref $r.Payload.Title}}</strong></dd></div>
 <div><dt>Draft</dt><dd>{{if $r.Payload.Draft}}{{if deref_bool $r.Payload.Draft}}yes{{else}}no{{end}}{{else}}no{{end}}</dd></div>
 <div><dt>Base</dt><dd><span class="mono">{{deref $r.Payload.Base}}</span><br><span class="muted mono">{{$r.Pinned.BaseSHA}}</span> <span class="field-hint">(for information; GitHub uses the live tip)</span></dd></div>
+{{if $r.Payload.Ref}}
+<div><dt>Head</dt><dd><span class="mono">{{$r.Payload.Head}}</span><br><span class="muted mono">{{if $r.Pinned.HeadSHA}}{{$r.Pinned.HeadSHA}}{{else}}waiting for the upload{{end}}</span> <span class="field-hint">(pushed by this request)</span></dd></div>
+{{else}}
 <div><dt>Head</dt><dd><span class="mono">{{$r.Payload.Head}}</span><br><span class="muted mono">{{if $r.Pinned.HeadSHA}}{{$r.Pinned.HeadSHA}}{{else}}unknown{{end}}</span> <span class="field-hint">(for information; GitHub uses the live tip)</span></dd></div>
+{{end}}
 </dl>
 {{end}}
 

@@ -32,7 +32,9 @@ else GH_GATE_KEY. Keys are created on the gate's API keys page.
 Commands that create a request (all need --thread, --project, --why, --model;
 optional --revises ID and --wait):
   push <owner/repo> <src>:<dst> [--force]     push a commit or tag; ":<dst>" deletes
-  pr create <owner/repo> --base B --head H --title T [--body B | --body-file F] [--draft] [--attach FILE[#alt]]...
+  pr create <owner/repo> [--base B] [--head H] [--push [--force]] --title T [--body B | --body-file F] [--draft] [--attach FILE[#alt]]...
+                 --head defaults to the current branch, --base to the repository's default branch;
+                 --push pushes the local head branch and opens the PR from it, under one approval
   pr edit <owner/repo> <n> [--title T] [--body B | --body-file F] [--base B] [--close | --reopen] [--attach ...]
   pr edit <owner/repo> <n> --draft | --ready
   pr merge <owner/repo> <n> --method merge|squash|rebase [--commit-title T] [--commit-message M]
@@ -631,33 +633,50 @@ func (c *cli) push(args []string) error {
 	cr := &api.CreateRequest{Kind: api.KindPush, Repo: pos[0], Fields: cm.fields, Revises: cm.revises,
 		Payload: api.Payload{Ref: dst, Force: *force, Delete: del}}
 	if !del {
-		// Without bases the upload still works, only larger.
-		if out, err := gitOutput("rev-list", "--first-parent", fmt.Sprintf("--max-count=%d", api.MaxBases), oid+"^{commit}"); err == nil {
-			cr.Bases = strings.Fields(out)
-		}
+		cr.Bases = bases(oid)
 	}
 	r, err := c.submit(cr, nil)
 	if err != nil {
 		return err
 	}
-	if r.State == api.StateReserved {
-		pushURL := c.url + r.PushURL
-		authArgs, authEnv := c.gitAuth(pushURL)
-		cmd := exec.Command("git", append(authArgs, "push", "--no-verify", pushURL, fmt.Sprintf("%s:refs/gh-gate/%d", oid, r.ID))...)
-		cmd.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0"), authEnv...)
-		cmd.Stdout, cmd.Stderr = c.stderr, c.stderr
-		if err := cmd.Run(); err != nil {
-			c.call("POST", fmt.Sprintf("/api/requests/%d/cancel", r.ID), nil, "", nil)
-			return &exitError{ExitRefused, fmt.Sprintf("upload to the gate failed (%v); reservation #%d cancelled", err, r.ID)}
-		}
-		if err := c.call("GET", fmt.Sprintf("/api/requests/%d", r.ID), nil, "", r); err != nil {
-			return err
-		}
-		if r.State == api.StateReserved {
-			return &exitError{ExitRefused, fmt.Sprintf("the gate did not register the upload for #%d", r.ID)}
-		}
+	if err := c.upload(r, oid); err != nil {
+		return err
 	}
 	return c.finishSubmit(r, cm.wait)
+}
+
+// bases lists the first-parent ancestors of oid for CreateRequest.Bases.
+// Without them the upload still works, only larger.
+func bases(oid string) []string {
+	out, err := gitOutput("rev-list", "--first-parent", fmt.Sprintf("--max-count=%d", api.MaxBases), oid+"^{commit}")
+	if err != nil {
+		return nil
+	}
+	return strings.Fields(out)
+}
+
+// upload sends oid to a reserved request and refreshes r. Requests that are
+// not reserved are left as they are.
+func (c *cli) upload(r *api.Request, oid string) error {
+	if r.State != api.StateReserved {
+		return nil
+	}
+	pushURL := c.url + r.PushURL
+	authArgs, authEnv := c.gitAuth(pushURL)
+	cmd := exec.Command("git", append(authArgs, "push", "--no-verify", pushURL, fmt.Sprintf("%s:refs/gh-gate/%d", oid, r.ID))...)
+	cmd.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0"), authEnv...)
+	cmd.Stdout, cmd.Stderr = c.stderr, c.stderr
+	if err := cmd.Run(); err != nil {
+		c.call("POST", fmt.Sprintf("/api/requests/%d/cancel", r.ID), nil, "", nil)
+		return &exitError{ExitRefused, fmt.Sprintf("upload to the gate failed (%v); reservation #%d cancelled", err, r.ID)}
+	}
+	if err := c.call("GET", fmt.Sprintf("/api/requests/%d", r.ID), nil, "", r); err != nil {
+		return err
+	}
+	if r.State == api.StateReserved {
+		return &exitError{ExitRefused, fmt.Sprintf("the gate did not register the upload for #%d", r.ID)}
+	}
+	return nil
 }
 
 func number(s string) (int, error) {
@@ -674,8 +693,10 @@ func (c *cli) prCreate(args []string) error {
 	var bf bodyFlags
 	cm.register(fs)
 	bf.register(fs)
-	base := fs.String("base", "", "base branch")
-	head := fs.String("head", "", "head branch, or fork-owner:branch")
+	base := fs.String("base", "", "base branch (default: the repository's default branch)")
+	head := fs.String("head", "", "head branch, or fork-owner:branch (default: the current branch)")
+	push := fs.Bool("push", false, "push the local head branch before creating the PR, under the same approval")
+	force := fs.Bool("force", false, "with --push: allow a non-fast-forward update")
 	title := fs.String("title", "", "title")
 	draft := fs.Bool("draft", false, "open as draft")
 	pos, err := parse(fs, args)
@@ -688,19 +709,47 @@ func (c *cli) prCreate(args []string) error {
 	if err := cm.check(); err != nil {
 		return err
 	}
-	if *base == "" || *head == "" || *title == "" {
-		return usageError("--base, --head and --title are required")
+	if *title == "" {
+		return usageError("--title is required")
+	}
+	if *force && !*push {
+		return usageError("--force applies only with --push")
+	}
+	if *head == "" {
+		branch, err := gitOutput("symbolic-ref", "--short", "-q", "HEAD")
+		if err != nil || branch == "" {
+			return usageError("not on a branch; check out the head branch or name it with --head")
+		}
+		*head = branch
+	}
+	if *push && strings.Contains(*head, ":") {
+		return usageError("--push pushes a branch of <owner/repo>; it cannot push to a fork")
 	}
 	body, files, err := bf.resolve(c.stdin)
 	if err != nil {
 		return err
 	}
-	p := api.Payload{Title: title, Body: body, Base: base, Head: *head}
+	p := api.Payload{Title: title, Body: body, Head: *head}
+	if *base != "" {
+		p.Base = base
+	}
 	if *draft {
 		p.Draft = draft
 	}
-	r, err := c.submit(&api.CreateRequest{Kind: api.KindPRCreate, Repo: pos[0], Fields: cm.fields, Revises: cm.revises, Payload: p}, files)
+	cr := &api.CreateRequest{Kind: api.KindPRCreate, Repo: pos[0], Fields: cm.fields, Revises: cm.revises, Payload: p}
+	var oid string
+	if *push {
+		if oid, err = gitOutput("rev-parse", "--verify", "refs/heads/"+*head+"^{commit}"); err != nil {
+			return usageError(fmt.Sprintf("no local branch %s to push", *head))
+		}
+		cr.Payload.Ref, cr.Payload.Force = "refs/heads/"+*head, *force
+		cr.Bases = bases(oid)
+	}
+	r, err := c.submit(cr, files)
 	if err != nil {
+		return err
+	}
+	if err := c.upload(r, oid); err != nil {
 		return err
 	}
 	return c.finishSubmit(r, cm.wait)

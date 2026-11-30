@@ -125,22 +125,24 @@ func (s *Server) tryGrant(ctx context.Context, id int64) bool {
 	if err != nil {
 		return false
 	}
-	for _, g := range grants {
-		if !grantCovers(g, r) {
-			continue
-		}
-		if err := s.claimTx(ctx, tx, id, r.ContentHash, "grant", g.ID); err != nil {
-			return false
-		}
-		s.logEvent(ctx, tx, id, g.ID, "approved", fmt.Sprintf("by grant #%d", g.ID))
-		if tx.Commit() != nil {
-			return false
-		}
-		s.notifyChange()
-		s.execute(id)
-		return true
+	cover := grantsCover(grants, r)
+	if cover == nil {
+		return false
 	}
-	return false
+	if err := s.claimTx(ctx, tx, id, r.ContentHash, "grant", cover[0].ID); err != nil {
+		return false
+	}
+	detail := fmt.Sprintf("by grant #%d", cover[0].ID)
+	if len(cover) == 2 {
+		detail = fmt.Sprintf("by grants #%d and #%d", cover[0].ID, cover[1].ID)
+	}
+	s.logEvent(ctx, tx, id, cover[0].ID, "approved", detail)
+	if tx.Commit() != nil {
+		return false
+	}
+	s.notifyChange()
+	s.execute(id)
+	return true
 }
 
 // execute runs a claimed request in the background.
@@ -205,6 +207,19 @@ func (s *Server) run(ctx context.Context, r *request) (string, Result) {
 		}
 		body = &b
 	}
+	// The head branch is pushed after the attachments are uploaded, so a
+	// failed upload leaves GitHub's branches unchanged.
+	var pushed Result
+	if r.Kind == api.KindPRCreate && r.Payload.Ref != "" {
+		state, res := s.runPush(ctx, r)
+		switch state {
+		case api.StateDone, api.StateNoop:
+			pushed = res
+		default:
+			res.Error += "; no PR was created"
+			return state, res
+		}
+	}
 	var out struct {
 		HTMLURL string `json:"html_url"`
 		Head    struct {
@@ -251,12 +266,22 @@ func (s *Server) run(ctx context.Context, r *request) (string, Result) {
 		return failed("unsupported kind %s", r.Kind)
 	}
 	if err != nil {
-		return outcome(err)
+		state, res := outcome(err)
+		if pushed.SHA != "" {
+			res.SHA = pushed.SHA
+			res.Error = fmt.Sprintf("%s is at %s, but creating the PR failed: %s", r.Payload.Ref, pushed.SHA, res.Error)
+		}
+		return state, res
 	}
-	res := Result{URL: out.HTMLURL}
+	res := Result{URL: out.HTMLURL, SHA: pushed.SHA}
+	var notes []string
+	if pushed.Note != "" {
+		notes = append(notes, pushed.Note)
+	}
 	if r.Kind == api.KindPRCreate && r.Pinned.HeadSHA != "" && out.Head.SHA != r.Pinned.HeadSHA {
-		res.Note = fmt.Sprintf("the PR head is %s, not %s as shown at request time", out.Head.SHA, r.Pinned.HeadSHA)
+		notes = append(notes, fmt.Sprintf("the PR head is %s, not %s as shown at request time", out.Head.SHA, r.Pinned.HeadSHA))
 	}
+	res.Note = strings.Join(notes, "; ")
 	return api.StateDone, res
 }
 
