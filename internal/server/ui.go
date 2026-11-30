@@ -352,6 +352,10 @@ func (s *Server) UIHandler() http.Handler {
 			return err
 		}
 		hash := r.PostFormValue("hash")
+		// A stale form gets the claim error before its fields are read.
+		if req.State != api.StatePending {
+			return errClaimLost
+		}
 		switch {
 		case req.Kind == api.KindGrant:
 			if req.Payload.Grant == nil {
@@ -769,10 +773,8 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 			for j := range net[i].Files {
 				f := &net[i].Files[j]
 				// A type change shows as a deletion and an addition of one
-				// path; the editor goes with the addition. Each editor is
-				// placed once: a path containing " b/" can make a later
-				// header parse as an earlier file's path, and git lists the
-				// real file first.
+				// path; the editor goes with the addition, and is placed
+				// once.
 				if ed := fileEdits[f.Path]; ed != nil && f.Status != "deleted" {
 					f.Edit = ed
 					delete(fileEdits, f.Path)

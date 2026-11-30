@@ -760,9 +760,10 @@ func (c *cli) prCreate(args []string) error {
 	}
 	if *head == "" {
 		// The full ref, since --short abbreviates to heads/<name> when a tag
-		// shares the branch's name.
-		ref, err := gitOutput("symbolic-ref", "-q", "HEAD")
-		branch, ok := strings.CutPrefix(ref, "refs/heads/")
+		// shares the branch's name. Only git's newline is removed: a branch
+		// name may end in other whitespace.
+		out, err := exec.Command("git", "symbolic-ref", "-q", "HEAD").Output()
+		branch, ok := strings.CutPrefix(strings.TrimSuffix(string(out), "\n"), "refs/heads/")
 		if err != nil || !ok || branch == "" {
 			return usageError("not on a branch; check out the head branch or name it with --head")
 		}

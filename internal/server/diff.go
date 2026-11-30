@@ -280,11 +280,26 @@ func isHunkLine(l string) bool {
 func diffGitPath(l string) string {
 	// Format: diff --git a/<old> b/<new> (paths may be C-quoted).
 	rest := strings.TrimPrefix(l, "diff --git ")
+	// Without a rename or copy both sides name the same path, so the header
+	// splits at its midpoint even when the path contains " b/".
+	if n := len(rest) - 1; n%2 == 0 {
+		from, to := rest[:n/2], rest[n/2+1:]
+		if rest[n/2] == ' ' {
+			switch {
+			case strings.HasPrefix(from, "a/") && strings.HasPrefix(to, "b/") && from[2:] == to[2:]:
+				return to[2:]
+			case strings.HasPrefix(from, `"a/`) && strings.HasPrefix(to, `"b/`) && from[3:] == to[3:]:
+				return unquoteGitPath(to, "b/")
+			}
+		}
+	}
+	if strings.HasSuffix(rest, `"`) {
+		if idx := strings.LastIndex(rest, ` "b/`); idx >= 0 {
+			return unquoteGitPath(rest[idx+1:], "b/")
+		}
+	}
 	if idx := strings.LastIndex(rest, " b/"); idx >= 0 {
 		return rest[idx+3:]
-	}
-	if idx := strings.LastIndex(rest, ` "b/`); idx >= 0 {
-		return unquoteGitPath(rest[idx+1:], "b/")
 	}
 	return ""
 }

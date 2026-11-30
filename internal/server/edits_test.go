@@ -504,11 +504,10 @@ func TestRequestedChangesNeedSameTarget(t *testing.T) {
 
 func TestRequestedChangeChecks(t *testing.T) {
 	e := newEnv(t)
-	a := commit(t, e.work, testName, testEmail, "a.txt", "a\n", "add a")
 	commit(t, e.work, testName, testEmail, "b.txt", "b\n", "Fix timeout")
+	a := commit(t, e.work, testName, testEmail, "a.txt", "a\n", "add a")
 	id := e.submit("push", testRepo, "HEAD:main")
-	// A single-line field posted with a line break is refused.
-	if code := e.decide(id, "deny", url.Values{"edit_message_" + a: {"Fix timeout"}, "edit_title": {"x\ny"}}); code != http.StatusSeeOther {
+	if code := e.decide(id, "deny", url.Values{"edit_message_" + a: {"Fix timeout"}}); code != http.StatusSeeOther {
 		t.Fatalf("deny: %d", code)
 	}
 	// Another commit already carrying the requested message does not make
@@ -517,12 +516,20 @@ func TestRequestedChangeChecks(t *testing.T) {
 	if page := e.page(rev); !strings.Contains(page, `class="req-missing">not made: message of commit `+a[:12]) {
 		t.Fatal("unrelated commit credited with the reword")
 	}
-	// Once the decided revision's objects are cleaned up, the check is
-	// unavailable.
+	// Once the decided revision's objects are cleaned up, the check says so,
+	// and a stale approval is refused as such.
 	e.decide(rev, "deny", nil)
 	os.RemoveAll(e.srv.receiveDir(rev))
-	if page := e.page(rev); !strings.Contains(page, `class="req-unknown">unavailable`) {
-		t.Fatal("check after cleanup not marked unavailable")
+	if page := e.page(rev); !strings.Contains(page, `class="req-unknown">not checked (the objects the revision pushed are no longer kept)`) {
+		t.Fatal("check after cleanup not marked as unchecked")
+	}
+	if code := e.decide(rev, "approve", nil); code != http.StatusConflict {
+		t.Fatalf("approve of a denied request: %d", code)
+	}
+	run(t, e.work, "git", "-c", "user.name="+testName, "-c", "user.email="+testEmail, "commit", "-q", "--amend", "-m", "Fix timeout")
+	rev = e.submit("push", testRepo, "HEAD:main", "--revises", fmt.Sprint(id))
+	if page := e.page(rev); !strings.Contains(page, `class="req-done">made: message of commit `+a[:12]) {
+		t.Fatal("reword not credited")
 	}
 
 	e.pushBranch("feature")
@@ -540,16 +547,30 @@ func TestRequestedChangeChecks(t *testing.T) {
 	}
 }
 
-func TestFileEditorPlacedOnce(t *testing.T) {
+func TestFileEditorsOnOddPaths(t *testing.T) {
 	e := newEnv(t)
-	commit(t, e.work, testName, testEmail, "bar", "bar\n", "add bar")
-	commit(t, e.work, testName, testEmail, "foo b/bar", "foo\n", "add foo b/bar")
+	// "foo b/bar" sorts after "bar" and "a b/z" before "z"; a header for a
+	// mode change of either can be misread as the other path's.
+	paths := []string{"bar", "foo b/bar", "a b/z", "z", "ä b/q", "q"}
+	for _, p := range paths {
+		commit(t, e.work, testName, testEmail, p, p+"\n", "add "+p)
+	}
 	run(t, e.work, "git", "push", "-q", "origin", "HEAD:refs/heads/main")
-	commit(t, e.work, testName, testEmail, "bar", "bar 2\n", "change bar")
-	run(t, e.work, "chmod", "+x", "foo b/bar")
-	run(t, e.work, "git", "-c", "user.name="+testName, "-c", "user.email="+testEmail, "commit", "-q", "-am", "make foo b/bar executable")
+	for _, p := range []string{"bar", "z", "q"} {
+		commit(t, e.work, testName, testEmail, p, p+" 2\n", "change "+p)
+	}
+	for _, p := range []string{"foo b/bar", "a b/z", "ä b/q"} {
+		run(t, e.work, "chmod", "+x", p)
+	}
+	run(t, e.work, "git", "-c", "user.name="+testName, "-c", "user.email="+testEmail, "commit", "-q", "-am", "make files executable")
 	id := e.submit("push", testRepo, "HEAD:main")
-	if n := strings.Count(e.page(id), `name="`+fileField("bar")+`"`); n != 1 {
-		t.Fatalf("bar has %d editors", n)
+	page := e.page(id)
+	for _, p := range paths {
+		if n := strings.Count(page, `name="`+fileField(p)+`"`); n != 1 {
+			t.Errorf("%q has %d editors", p, n)
+		}
+		if !strings.Contains(page, `<span class="diff-file-path">`+p+`</span>`) {
+			t.Errorf("no net diff section for %q", p)
+		}
 	}
 }

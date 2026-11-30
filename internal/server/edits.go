@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -415,20 +414,20 @@ func shortSHA(sha string) string {
 }
 
 // requestedCheck says whether a revision made one change the owner asked
-// for when denying the request it revises. Unknown is set when the
-// revision's pushed objects are no longer kept, so the change cannot be
-// checked.
+// for when denying the request it revises. Unknown, when set, says why the
+// change could not be checked.
 type requestedCheck struct {
 	Label   string
 	Done    bool
-	Unknown bool
+	Unknown string
 }
 
 // checkRequested compares a revision with the changes requested on prev.
-// A requested commit message is matched against the commit in the same
-// position when both requests push the same number of commits, and against
-// any incoming commit otherwise. A requested file counts as made when the
-// revision's tip holds exactly that content as a regular file.
+// A requested commit message counts as made when more incoming commits of
+// the revision carry it than of the denied request, so reordering or an
+// unrelated commit that already had the message does not count. A requested
+// file counts as made when the revision's tip holds exactly that content as
+// a regular file.
 func (s *Server) checkRequested(ctx context.Context, prev, cur *request) []requestedCheck {
 	if prev.State != api.StateDenied || len(prev.Edits) == 0 || !sameTarget(prev, cur) {
 		return nil
@@ -440,44 +439,57 @@ func (s *Server) checkRequested(ctx context.Context, prev, cur *request) []reque
 		return *v
 	}
 	norm := func(field, v string) string { return editField{Name: field, Multiline: true}.normalize(v) }
-	pushed := cur.pushes() && cur.Pinned.Peeled != ""
-	if pushed {
-		if _, err := os.Stat(s.receiveDir(cur.ID)); err != nil {
-			pushed = false
+	// objects says why the pushed objects of r cannot be read, or "".
+	objects := func(r *request, whose string) string {
+		switch {
+		case !r.pushes():
+			return whose + " pushes no commits"
+		case r.State == api.StateReserved || r.Pinned.Peeled == "":
+			return whose + " is waiting for its upload"
 		}
+		if _, err := os.Stat(s.receiveDir(r.ID)); err != nil {
+			return "the objects " + whose + " pushed are no longer kept"
+		}
+		return ""
 	}
-	var msgs map[string]string // commit -> normalized message
+	// messages returns the normalized messages of r's incoming commits.
+	messages := func(r *request, whose string) ([]string, string) {
+		if why := objects(r, whose); why != "" {
+			return nil, why
+		}
+		m, err := commitMessages(s.recvGit(ctx, r, nil), r.Pinned.Commits)
+		if err != nil {
+			return nil, "the commits of " + whose + " cannot be read"
+		}
+		var out []string
+		for _, c := range r.Pinned.Commits {
+			out = append(out, norm(api.FieldMessage, m[c]))
+		}
+		return out, ""
+	}
+	count := func(list []string, v string) (n int) {
+		for _, x := range list {
+			if x == v {
+				n++
+			}
+		}
+		return n
+	}
 	var out []requestedCheck
 	for _, e := range prev.Edits {
 		c := requestedCheck{Label: editName(e)}
 		switch e.Field {
 		case api.FieldMessage:
 			c.Label += ": " + firstLine(e.Edited)
-			if !pushed {
-				c.Unknown = true
-				break
+			curMsgs, why := messages(cur, "the revision")
+			if why == "" {
+				var prevMsgs []string
+				prevMsgs, why = messages(prev, "the denied request")
+				c.Done = why == "" && count(curMsgs, e.Edited) > count(prevMsgs, e.Edited)
 			}
-			if msgs == nil {
-				m, err := commitMessages(s.recvGit(ctx, cur, nil), cur.Pinned.Commits)
-				if err != nil {
-					c.Unknown = true
-					break
-				}
-				msgs = map[string]string{}
-				for k, v := range m {
-					msgs[k] = norm(api.FieldMessage, v)
-				}
-			}
-			if i := slices.Index(prev.Pinned.Commits, e.Commit); i >= 0 && len(prev.Pinned.Commits) == len(cur.Pinned.Commits) {
-				c.Done = msgs[cur.Pinned.Commits[i]] == e.Edited
-			} else {
-				for _, v := range msgs {
-					c.Done = c.Done || v == e.Edited
-				}
-			}
+			c.Unknown = why
 		case api.FieldFile:
-			if !pushed {
-				c.Unknown = true
+			if c.Unknown = objects(cur, "the revision"); c.Unknown != "" {
 				break
 			}
 			recv := s.recvGit(ctx, cur, nil)
@@ -507,7 +519,7 @@ func sameTarget(a, b *request) bool {
 	}
 	switch a.Kind {
 	case api.KindPush:
-		return a.Payload.Ref == b.Payload.Ref
+		return a.Payload.Ref == b.Payload.Ref && a.Payload.Delete == b.Payload.Delete
 	case api.KindPRCreate:
 		return a.Payload.Head == b.Payload.Head && a.Payload.Base != nil && b.Payload.Base != nil && *a.Payload.Base == *b.Payload.Base
 	case api.KindIssueCreate:
