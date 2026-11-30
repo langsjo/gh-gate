@@ -482,25 +482,41 @@ func (c *cli) wait(id int64) error {
 
 func (c *cli) describe(r *api.Request) {
 	c.describeState(r)
-	c.describeEdits(r.Edits)
+	c.describeEdits(r)
+	if r.State == api.StateDenied {
+		fmt.Fprintf(c.stdout, "To revise, submit a new request with --revises %d.\n", r.ID)
+	}
 }
 
-// describeEdits prints the owner's changes as diffs from the submitted to the
-// approved text.
-func (c *cli) describeEdits(edits []api.Edit) {
-	if len(edits) == 0 {
+// describeEdits prints the owner's edits as diffs from the submitted text:
+// applied ones on an approved request, requested ones on a denied request.
+func (c *cli) describeEdits(r *api.Request) {
+	if len(r.Edits) == 0 {
 		return
 	}
 	out := c.stdout
-	fmt.Fprintln(out, "The owner edited this request before approving it. The approved text, not what you submitted, is what the gate sends to GitHub (- submitted, + approved):")
-	for _, e := range edits {
-		fmt.Fprintf(out, "%s:\n", e.Field)
-		d := textdiff.Unified(textdiff.Lines(e.Submitted, e.Approved), 3)
+	if r.State == api.StateDenied {
+		fmt.Fprintln(out, "The owner requests these changes in the revision (- submitted, + requested):")
+	} else {
+		fmt.Fprintln(out, "The owner edited this request before approving it. The approved text, not what you submitted, is what the gate sends to GitHub (- submitted, + approved):")
+	}
+	messages := false
+	for _, e := range r.Edits {
+		if e.Field == api.FieldMessage {
+			messages = true
+			fmt.Fprintf(out, "message of commit %s:\n", e.Commit)
+		} else {
+			fmt.Fprintf(out, "%s:\n", e.Field)
+		}
+		d := textdiff.Unified(textdiff.Lines(e.Submitted, e.Edited), 3)
 		for _, l := range strings.SplitAfter(d, "\n") {
 			if l != "" {
 				fmt.Fprint(out, "  "+l)
 			}
 		}
+	}
+	if messages {
+		fmt.Fprintln(out, "Reword those commits so their messages match exactly, for example with git rebase -i.")
 	}
 }
 
@@ -534,7 +550,7 @@ func (c *cli) describeState(r *api.Request) {
 		if r.Reason != "" {
 			fmt.Fprintf(out, ": %s", r.Reason)
 		}
-		fmt.Fprintf(out, "\nTo revise, submit a new request with --revises %d.\n", r.ID)
+		fmt.Fprintln(out)
 	case api.StateFailed:
 		if r.ApprovedBy != "" {
 			fmt.Fprintf(out, "request #%d approved by %s but failed: %s\n", r.ID, r.ApprovedBy, r.Error)

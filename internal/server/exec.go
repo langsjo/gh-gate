@@ -63,11 +63,7 @@ func (s *Server) approve(ctx context.Context, id int64, hash string, terms *api.
 		if _, err := tx.ExecContext(ctx, `UPDATE requests SET edits = ? WHERE id = ?`, mustJSON(edits), id); err != nil {
 			return 0, err
 		}
-		names := make([]string, len(edits))
-		for i, e := range edits {
-			names[i] = e.Field
-		}
-		detail += ", edited " + strings.Join(names, ", ")
+		detail += ", edited " + editNames(edits)
 	}
 	if grantID != 0 {
 		detail += fmt.Sprintf(", created grant #%d", grantID)
@@ -81,16 +77,28 @@ func (s *Server) approve(ctx context.Context, id int64, hash string, terms *api.
 	return grantID, nil
 }
 
-func (s *Server) deny(ctx context.Context, id int64, reason string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE requests SET state = ?, decided_by = 'owner', reason = ?, finished_at = ? WHERE id = ? AND state = ?`,
-		api.StateDenied, reason, s.now().Unix(), id, api.StatePending)
+// deny records the owner's denial. Edits are the changes the owner asks for
+// in a revision.
+func (s *Server) deny(ctx context.Context, id int64, reason string, edits []api.Edit) error {
+	if edits == nil {
+		edits = []api.Edit{}
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE requests SET state = ?, decided_by = 'owner', reason = ?, edits = ?, finished_at = ? WHERE id = ? AND state = ?`,
+		api.StateDenied, reason, mustJSON(edits), s.now().Unix(), id, api.StatePending)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return errClaimLost
 	}
-	s.logEvent(ctx, s.db, id, 0, api.StateDenied, reason)
+	detail := reason
+	if len(edits) > 0 {
+		if detail != "" {
+			detail += "; "
+		}
+		detail += "requested changes to " + editNames(edits)
+	}
+	s.logEvent(ctx, s.db, id, 0, api.StateDenied, detail)
 	s.notifyChange()
 	return nil
 }

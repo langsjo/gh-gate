@@ -120,8 +120,11 @@ func patchLines(s string) []diffLine {
 // diffCommit is one commit of git show output, or the whole of git diff
 // output: header lines (commit metadata, message, stat) and the changed files.
 type diffCommit struct {
+	SHA    string // empty for git diff output
 	Header []diffLine
 	Files  []diffFile
+	// Edit is the commit's message as an editable field, on pending pushes.
+	Edit *editField
 }
 
 // diffFile is the part of a patch for one file.
@@ -160,6 +163,11 @@ func patchFiles(s string) []diffCommit {
 		if l.Class == "commit" || cur == nil {
 			out = append(out, diffCommit{})
 			cur, f = &out[len(out)-1], nil
+			if l.Class == "commit" {
+				if fs := strings.Fields(l.Text); len(fs) >= 2 {
+					cur.SHA = fs[1]
+				}
+			}
 		}
 		if l.Class == "meta" && strings.HasPrefix(l.Text, "diff --git ") {
 			cur.Files = append(cur.Files, diffFile{Path: diffGitPath(l.Text)})

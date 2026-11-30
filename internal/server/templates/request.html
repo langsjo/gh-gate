@@ -1,6 +1,16 @@
 {{define "diff"}}<pre>{{range .}}<span class="{{.Class}}">{{if .HTML}}{{.HTML}}{{else}}{{.Text}}{{end}}</span>{{end}}</pre>{{end}}
+{{define "editfield"}}
+<div class="field edit-field" data-edit>
+<div class="edit-field-head"><label for="{{.FormName}}">{{.Label}}</label><span class="edit-badge" hidden>edited</span><button type="button" class="btn btn-sm edit-revert" hidden>Revert</button></div>
+{{if .Multiline}}<textarea id="{{.FormName}}" name="{{.FormName}}" form="decide-form" rows="{{if .Commit}}6{{else}}12{{end}}" class="mono" data-edit-input{{if .Commit}} data-trim{{end}}>
+{{.Value}}</textarea>{{else}}<input type="text" id="{{.FormName}}" name="{{.FormName}}" form="decide-form" value="{{.Value}}" class="mono" data-edit-input>{{end}}
+<pre class="edit-diff" hidden></pre>
+{{with .Hint}}<span class="field-hint">{{.}}</span>{{end}}
+</div>
+{{end}}
 {{define "files"}}{{range .}}
 {{with .Header}}<div class="diff-commit-head">{{template "diff" .}}</div>{{end}}
+{{with .Edit}}<details class="commit-edit"><summary>Edit message</summary>{{template "editfield" .}}</details>{{end}}
 {{range .Files}}
 <details class="diff-file"{{if not .Collapsed}} open{{end}}>
 <summary><span class="diff-file-path">{{with .OldPath}}{{.}} &rarr; {{end}}{{.Path}}</span>{{with .Status}}<span class="diff-file-tag">{{.}}</span>{{end}}{{if .Binary}}<span class="diff-file-tag">binary</span>{{end}}<span class="diff-file-stat"><span class="diff-stat-add">+{{.Add}}</span> <span class="diff-stat-del">&minus;{{.Del}}</span></span>{{with .Collapsed}}<span class="diff-file-note">collapsed: {{.}}</span>{{end}}</summary>
@@ -91,6 +101,14 @@
 <section class="revision-card">
 <h3>Revision of <a href="/requests/{{.ID}}">#{{.ID}}</a> <span class="state state-{{.State}}">{{.State}}</span></h3>
 {{if .Reason}}<div class="deny-quote">Deny reason: {{.Reason}}</div>{{end}}
+{{with $.Requested}}
+<div class="requested-checks">
+<h4>Changes requested on #{{$r.Revises}}</h4>
+<ul>
+{{range .}}<li class="{{if .Done}}req-done{{else}}req-missing{{end}}">{{if .Done}}made{{else}}not made{{end}}: {{.Label}}</li>{{end}}
+</ul>
+</div>
+{{end}}
 {{with $.Changes}}{{range .}}
 <details class="diff-section" open>
 <summary>{{.Field}} changed</summary>
@@ -127,7 +145,7 @@
 {{with .Commits}}
 <details class="diff-section" open>
 <summary>Incoming commits ({{len $r.Pinned.Commits}})</summary>
-{{template "files" (patch .)}}
+{{template "files" .}}
 </details>
 {{end}}
 {{with .NetDiff}}
@@ -255,10 +273,11 @@
 {{- if .Choice}} The decision is final; the form below shows what was chosen.{{end -}}
 </p>{{end}}
 {{with $.Edits}}
-<h3>Edited by the owner before approval</h3>
+{{$denied := eq $r.State "denied"}}
+<h3>{{if $denied}}Changes requested by the owner{{else}}Edited by the owner before approval{{end}}</h3>
 {{range .}}
 <details class="diff-section" open>
-<summary>{{.Field}}: submitted &rarr; approved</summary>
+<summary>{{.Field}}: submitted &rarr; {{if $denied}}requested{{else}}approved{{end}}</summary>
 {{template "diff" .Diff}}
 </details>
 {{end}}
@@ -311,53 +330,56 @@
 </form>
 </div>
 {{end}}{{else}}
-{{$edit := and (not $ro) $.Editable}}
-{{if $edit}}
-<details class="diff-section edit-section">
-<summary>Edit before approving</summary>
-<div class="edit-fields">
-{{/* A disabled default button keeps Enter in a field from submitting the approval. */}}
-<button type="submit" form="approve-form" disabled hidden></button>
-<p class="field-hint">Changes apply to this request only, with either approve button. The agent is told what you changed.</p>
-{{range $.Editable}}
-<div class="field">
-<label for="{{.FormName}}">{{.Label}}</label>
-{{if .Multiline}}<textarea id="{{.FormName}}" name="{{.FormName}}" form="approve-form" rows="12" class="mono">
-{{.Value}}</textarea>{{else}}<input type="text" id="{{.FormName}}" name="{{.FormName}}" form="approve-form" value="{{.Value}}" class="mono">{{end}}
-{{with .Hint}}<span class="field-hint">{{.}}</span>{{end}}
-</div>
+{{$can := and (not $ro) $.CanEdit}}
+{{$block := and $can (not $.EditsApprovable)}}
+{{if not $ro}}
+<form id="decide-form" method="post" action="/requests/{{$r.ID}}/approve" data-block-approve="{{$block}}">
+<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
+<input type="hidden" name="hash" value="{{$r.ContentHash}}">
+{{/* A disabled default button keeps Enter in a field from submitting a decision. */}}
+<button type="submit" disabled hidden></button>
+</form>
 {{end}}
+{{if and $can $.Editable}}
+<details class="diff-section edit-section">
+<summary>Edit before deciding</summary>
+<div class="edit-fields">
+<p class="field-hint">Approving applies your edits to this request only. Denying sends them to the agent as requested changes. Either way the agent is told what you changed.</p>
+{{range $.Editable}}{{template "editfield" .}}{{end}}
 </div>
 </details>
 {{end}}
+{{if $can}}
+<div class="edits-bar" data-edits-bar hidden>
+<span class="edits-bar-text"><strong data-edits-count></strong>{{if $block}} Approving is unavailable while you have edits: the gate does not rewrite pushed commits. Deny to send them to the agent as requested changes.{{end}}</span>
+<button type="button" class="btn btn-sm" data-clear-edits>Clear all edits</button>
+</div>
+{{end}}
 <div class="decision-grid">
-<form{{if not $ro}} id="approve-form" method="post" action="/requests/{{$r.ID}}/approve"{{end}} class="decision-card approve-card{{with $d}}{{if eq .Choice "approve" "auto"}} chosen{{else}} not-chosen{{end}}{{end}}">
-{{if not $ro}}<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
-<input type="hidden" name="hash" value="{{$r.ContentHash}}">{{end}}
+<div class="decision-card approve-card{{with $d}}{{if eq .Choice "approve" "auto"}} chosen{{else}} not-chosen{{end}}{{end}}">
 <h3>Approve request{{with $d}}{{if eq .Choice "approve" "auto"}} <span class="pill pill-approve">chosen</span>{{end}}{{end}}</h3>
-<p>Single-use approval bound to the exact content hash and pinned references shown above{{if $edit}}, with any changes made under "Edit before approving"{{end}}.</p>
-{{if not $ro}}<div class="decision-actions"><button class="btn-approve">{{if $edit}}Approve{{else}}Approve exactly as shown{{end}}</button></div>{{end}}
-</form>
+<p>Single-use approval bound to the exact content hash and pinned references shown above{{if and $can (not $block)}}, with any edits you make{{end}}.</p>
+{{if not $ro}}<div class="decision-actions"><button class="btn-approve" form="decide-form" data-approve>{{if $can}}Approve{{else}}Approve exactly as shown{{end}}</button></div>{{end}}
+</div>
 
-<form{{if not $ro}} method="post" action="/requests/{{$r.ID}}/deny"{{end}} class="decision-card deny-card{{with $d}}{{if eq .Choice "deny"}} chosen{{else}} not-chosen{{end}}{{end}}">
-{{if not $ro}}<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">{{end}}
+<div class="decision-card deny-card{{with $d}}{{if eq .Choice "deny"}} chosen{{else}} not-chosen{{end}}{{end}}">
 <h3>Deny request{{with $d}}{{if eq .Choice "deny"}} <span class="pill pill-danger">chosen</span>{{end}}{{end}}</h3>
 <div class="field">
 <label for="deny-reason">Deny reason (shown to the agent)</label>
-<textarea id="deny-reason" name="reason" rows="3" placeholder="{{if $ro}}No reason given{{else}}Explain what needs to change before resubmitting{{end}}"{{if $ro}} disabled{{end}}>{{if $ro}}{{$r.Reason}}{{end}}</textarea>
+<textarea id="deny-reason" name="reason" rows="3" placeholder="{{if $ro}}No reason given{{else}}Explain what needs to change before resubmitting{{end}}"{{if $ro}} disabled{{else}} form="decide-form"{{end}}>{{if $ro}}{{$r.Reason}}{{end}}</textarea>
+{{if $can}}<span class="field-hint">Your edits are sent with the denial as requested changes.</span>{{end}}
 </div>
-{{if not $ro}}<div class="decision-actions"><button class="btn-danger-outline">Deny</button></div>{{end}}
-</form>
+{{if not $ro}}<div class="decision-actions"><button class="btn-danger-outline" form="decide-form" formaction="/requests/{{$r.ID}}/deny" data-deny>Deny</button></div>{{end}}
+</div>
 </div>
 
 {{with $.Similar}}{{$t := .}}{{$dur := "4h"}}{{if $ro}}{{$dur = ""}}{{end}}{{if and $d $d.Grant}}{{$t = $d.Grant}}{{$dur = dur $d.Duration}}{{end}}
-{{/* Its fields belong to the approve form, so edits apply to this button too. */}}
 <div class="decision-card similar-card{{with $d}}{{if eq .Choice "similar"}} chosen{{else}} not-chosen{{end}}{{end}}">
 <h3>Approve and allow similar{{with $d}}{{if eq .Choice "similar"}} <span class="pill pill-accent">chosen</span>{{end}}{{end}}</h3>
 <div class="field">
 <label for="similar-duration">Grant duration</label>
 <div class="inline-controls">
-<input id="similar-duration" name="duration" value="{{$dur}}" size="10" class="mono"{{if $ro}} disabled{{else}} form="approve-form"{{end}}>
+<input id="similar-duration" name="duration" value="{{$dur}}" size="10" class="mono"{{if $ro}} disabled{{else}} form="decide-form"{{end}}>
 {{if not $ro}}<span class="field-hint">e.g. 30m, 4h, 7d</span>{{end}}
 </div>
 </div>
@@ -365,12 +387,12 @@
 <div class="bindings-inset">
 <span class="bindings-inset-label">Also bind to (agent-written, untrusted)</span>
 <div class="check-group">
-<label class="check-item"><input type="checkbox" name="bind_thread"{{if $t.Thread}} checked{{end}}{{if $ro}} disabled{{else}} form="approve-form"{{end}}> thread "{{$r.Fields.Thread}}"</label>
-<label class="check-item"><input type="checkbox" name="bind_project"{{if $t.Project}} checked{{end}}{{if $ro}} disabled{{else}} form="approve-form"{{end}}> project "{{$r.Fields.Project}}"</label>
-<label class="check-item"><input type="checkbox" name="bind_model"{{if $t.Model}} checked{{end}}{{if $ro}} disabled{{else}} form="approve-form"{{end}}> model "{{$r.Fields.Model}}"</label>
+<label class="check-item"><input type="checkbox" name="bind_thread"{{if $t.Thread}} checked{{end}}{{if $ro}} disabled{{else}} form="decide-form"{{end}}> thread "{{$r.Fields.Thread}}"</label>
+<label class="check-item"><input type="checkbox" name="bind_project"{{if $t.Project}} checked{{end}}{{if $ro}} disabled{{else}} form="decide-form"{{end}}> project "{{$r.Fields.Project}}"</label>
+<label class="check-item"><input type="checkbox" name="bind_model"{{if $t.Model}} checked{{end}}{{if $ro}} disabled{{else}} form="decide-form"{{end}}> model "{{$r.Fields.Model}}"</label>
 </div>
 </div>
-{{if not $ro}}<div><button class="btn-primary" form="approve-form" name="grant" value="on">Approve and create grant</button></div>{{end}}
+{{if not $ro}}<div><button class="btn-primary" form="decide-form" name="grant" value="on" data-approve>Approve and create grant</button></div>{{end}}
 </div>
 {{end}}
 {{end}}
@@ -395,4 +417,5 @@
 </table>
 </div>
 </div>
+{{if eq $r.State "pending"}}<script src="/assets/request.js" defer></script>{{end}}
 {{end}}

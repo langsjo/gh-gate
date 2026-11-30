@@ -17,7 +17,7 @@ func TestOwnerEditsPRCreate(t *testing.T) {
 	id := e.submit("pr", "create", testRepo, "--base", "main", "--head", "feature", "--title", "Add feature",
 		"--body", "line one\nline two\nline three")
 	page := e.page(id)
-	if !strings.Contains(page, "Edit before approving") || !strings.Contains(page, `name="edit_title"`) || !strings.Contains(page, `name="edit_body"`) {
+	if !strings.Contains(page, "Edit before deciding") || !strings.Contains(page, `name="edit_title"`) || !strings.Contains(page, `name="edit_body"`) {
 		t.Fatal("edit fields missing")
 	}
 
@@ -195,5 +195,114 @@ func TestEditsColumnAdded(t *testing.T) {
 	defer db.Close()
 	if _, err := db.Exec(`SELECT edits FROM requests`); err != nil {
 		t.Fatalf("edits column missing: %v", err)
+	}
+}
+
+func TestRequestChangesToCommitMessages(t *testing.T) {
+	e := newEnv(t)
+	c1 := commit(t, e.work, testName, testEmail, "a.txt", "a\n", "add a")
+	c2 := commit(t, e.work, testName, testEmail, "b.txt", "b\n", "add b\n\nbody text")
+	id := e.submit("push", testRepo, "HEAD:main")
+	page := e.page(id)
+	for _, want := range []string{`name="edit_message_` + c1 + `"`, `name="edit_message_` + c2 + `"`, "add b\n\nbody text</textarea>",
+		`<script src="/assets/request.js" defer></script>`} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("page lacks %q", want)
+		}
+	}
+	reworded := url.Values{"edit_message_" + c2: {"Add b\r\n\r\nbody text\r\n"}}
+
+	// The gate does not rewrite pushed commits, so edits block approval.
+	for _, extra := range []url.Values{{}, {"grant": {"on"}, "duration": {"1h"}}} {
+		form := url.Values{}
+		for k, v := range reworded {
+			form[k] = v
+		}
+		for k, v := range extra {
+			form[k] = v
+		}
+		if code := e.decide(id, "approve", form); code != http.StatusBadRequest {
+			t.Fatalf("approve with edits %v: %d", extra, code)
+		}
+	}
+	if code := e.decide(id, "deny", url.Values{"edit_message_" + c1: {" \r\n"}}); code != http.StatusBadRequest {
+		t.Fatalf("empty message: %d", code)
+	}
+	mustState(t, e, id, "pending")
+
+	// A denial without a reason carries the edits.
+	if code := e.decide(id, "deny", reworded); code != http.StatusSeeOther {
+		t.Fatalf("deny: %d", code)
+	}
+	code, out := e.wait(id)
+	if code != 1 {
+		t.Fatalf("wait: %d %s", code, out)
+	}
+	for _, want := range []string{"requests these changes", "message of commit " + c2 + ":\n", "  -add b\n  +Add b\n", "git rebase -i",
+		fmt.Sprintf("--revises %d", id)} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("deny output lacks %q:\n%s", want, out)
+		}
+	}
+	if r := e.request(id); len(r.Edits) != 1 || r.Edits[0].Commit != c2 || r.Edits[0].Edited != "Add b\n\nbody text" {
+		t.Fatalf("stored edits %+v", r.Edits)
+	}
+	if page := e.page(id); !strings.Contains(page, "Changes requested by the owner") || strings.Contains(page, "request.js") {
+		t.Fatal("denied page does not show the requested changes")
+	}
+
+	// The revision shows which requested changes it made.
+	run(t, e.work, "git", "-c", "user.name="+testName, "-c", "user.email="+testEmail, "commit", "-q", "--amend", "-m", "Add b", "-m", "body text")
+	tip := run(t, e.work, "git", "rev-parse", "HEAD")
+	rev := e.submit("push", testRepo, "HEAD:main", "--revises", fmt.Sprint(id))
+	if page := e.page(rev); !strings.Contains(page, "made: message of commit "+c2[:12]+": Add b") {
+		t.Fatal("revision page does not confirm the reworded message")
+	}
+	// Unchanged fields, as browsers submit them, do not block approval.
+	if code := e.decide(rev, "approve", url.Values{"edit_message_" + tip: {"Add b\r\n\r\nbody text\r\n"}}); code != http.StatusSeeOther {
+		t.Fatalf("approve revision: %d", code)
+	}
+	if code, out := e.wait(rev); code != 0 || strings.Contains(out, "edited") {
+		t.Fatalf("revision: %d %s", code, out)
+	}
+	if e.remoteTip("refs/heads/main") != tip {
+		t.Fatal("revision not pushed")
+	}
+}
+
+func TestRequestChangesToText(t *testing.T) {
+	e := newEnv(t)
+	issue := e.submit("issue", "create", testRepo, "--title", "Bug")
+	e.approve(issue)
+	e.wait(issue)
+
+	id := e.submit("comment", testRepo, "1", "--body", "Fixed in main.")
+	if code := e.decide(id, "deny", url.Values{"reason": {"name the commit"}, "edit_body": {"Fixed in main by abc123."}}); code != http.StatusSeeOther {
+		t.Fatalf("deny: %d", code)
+	}
+	code, out := e.wait(id)
+	if code != 1 || !strings.Contains(out, "denied: name the commit") || !strings.Contains(out, "body:\n  @@ -1 +1 @@\n  -Fixed in main.\n  +Fixed in main by abc123.\n") ||
+		strings.Contains(out, "rebase") {
+		t.Fatalf("deny output: %d %s", code, out)
+	}
+	if _, _, comments, _ := e.fake.IssueState(testRepo, 1); len(comments) != 0 {
+		t.Fatalf("denied comment posted: %q", comments)
+	}
+	rev := e.submit("comment", testRepo, "1", "--body", "Fixed.", "--revises", fmt.Sprint(id))
+	if page := e.page(rev); !strings.Contains(page, "not made: body") {
+		t.Fatal("revision page does not flag the missing change")
+	}
+}
+
+func TestRequestScript(t *testing.T) {
+	e := newEnv(t)
+	resp, body := e.uiDo("GET", "/assets/request.js", nil)
+	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/javascript") || !strings.Contains(body, "decide-form") {
+		t.Fatalf("script: %s %s", resp.Status, resp.Header.Get("Content-Type"))
+	}
+	resp, _ = e.uiDo("GET", "/", nil)
+	csp := resp.Header.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "; script-src 'self';") {
+		t.Fatalf("scripts not limited to the gate: %q", csp)
 	}
 }

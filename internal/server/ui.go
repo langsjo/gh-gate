@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -38,6 +39,9 @@ var uiCSS string
 
 //go:embed templates/fonts/*.woff2
 var fontFS embed.FS
+
+//go:embed templates/request.js
+var requestJS string
 
 const sessionCookie = "gh_gate_session"
 const sessionLifetime = 30 * 24 * time.Hour
@@ -164,7 +168,7 @@ func (s *Server) session(r *http.Request) *session {
 
 func securityHeaders(w http.ResponseWriter) {
 	h := w.Header()
-	h.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; media-src 'self'; font-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; img-src 'self'; media-src 'self'; font-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "no-referrer")
@@ -237,6 +241,13 @@ func (s *Server) UIHandler() http.Handler {
 			}
 		}
 	}
+
+	mux.HandleFunc("GET /assets/request.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "no-cache")
+		io.WriteString(w, requestJS)
+	})
 
 	mux.HandleFunc("GET /assets/fonts/{name}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
@@ -348,7 +359,7 @@ func (s *Server) UIHandler() http.Handler {
 				return err
 			}
 		case r.PostFormValue("grant") == "on":
-			edits, err := parseEdits(req, r.PostForm)
+			edits, err := s.approvableEdits(r.Context(), req, r.PostForm)
 			if err != nil {
 				return err
 			}
@@ -364,7 +375,7 @@ func (s *Server) UIHandler() http.Handler {
 				return err
 			}
 		default:
-			edits, err := parseEdits(req, r.PostForm)
+			edits, err := s.approvableEdits(r.Context(), req, r.PostForm)
 			if err != nil {
 				return err
 			}
@@ -381,7 +392,17 @@ func (s *Server) UIHandler() http.Handler {
 		if err != nil {
 			return errNotFound
 		}
-		if err := s.deny(r.Context(), id, strings.TrimSpace(r.PostFormValue("reason"))); err != nil {
+		req, err := s.getRequest(r.Context(), id)
+		if err != nil {
+			return err
+		}
+		var edits []api.Edit
+		if req.State == api.StatePending {
+			if edits, err = s.parseEdits(r.Context(), req, r.PostForm); err != nil {
+				return err
+			}
+		}
+		if err := s.deny(r.Context(), id, strings.TrimSpace(r.PostFormValue("reason")), edits); err != nil {
 			return err
 		}
 		http.Redirect(w, r, fmt.Sprintf("/requests/%d", id), http.StatusSeeOther)
@@ -670,18 +691,34 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 	if err != nil {
 		return nil, err
 	}
-	// The page shows the request as approved, with the owner's edits applied;
-	// the Edits section shows what the agent submitted.
+	// An approved request is shown with the owner's edits applied; the Edits
+	// section shows what the agent submitted.
 	shown := *r
-	shown.Payload = r.approvedPayload()
+	if r.State != api.StateDenied {
+		shown.Payload = r.approvedPayload()
+	}
 	data := map[string]any{"R": &shown, "Now": s.now()}
 	if b := shown.Payload.Body; b != nil {
 		body := renderMarkdown(*b, r.ID, r.Attachments)
 		data["Body"], data["BodyBlank"] = body, strings.TrimSpace(string(body)) == ""
 		data["BodyIncomplete"] = previewIncomplete(*b)
 	}
+	var commitEdits map[string]*editField
 	if r.State == api.StatePending {
-		data["Editable"] = editableFields(r)
+		fields, err := s.editableFields(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		var text []editField
+		commitEdits = map[string]*editField{}
+		for i, f := range fields {
+			if f.Commit != "" {
+				commitEdits[f.Commit] = &fields[i]
+			} else {
+				text = append(text, f)
+			}
+		}
+		data["Editable"], data["CanEdit"], data["EditsApprovable"] = text, len(fields) > 0, editsApprovable(r)
 	}
 	type editView struct {
 		Field string
@@ -689,7 +726,11 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 	}
 	var edits []editView
 	for _, e := range r.Edits {
-		edits = append(edits, editView{e.Field, diffText(e.Submitted, e.Approved)})
+		label := e.Field
+		if e.Commit != "" {
+			label = "message of commit " + shortSHA(e.Commit)
+		}
+		edits = append(edits, editView{label, diffText(e.Submitted, e.Edited)})
 	}
 	data["Edits"] = edits
 	var atts []attachmentView
@@ -698,7 +739,11 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 	}
 	data["Attachments"] = atts
 	if r.pushes() && r.Pinned.New != "" {
-		data["Commits"] = s.showCommits(ctx, r.ID, r.Pinned.Commits, true)
+		commits := patchFiles(s.showCommits(ctx, r.ID, r.Pinned.Commits, true))
+		for i := range commits {
+			commits[i].Edit = commitEdits[commits[i].SHA]
+		}
+		data["Commits"] = commits
 		data["Displaced"] = s.showCommits(ctx, r.ID, r.Pinned.Displaced, false)
 		data["NetDiff"] = s.netDiff(ctx, r.ID, r.Pinned.Base, r.Pinned.Peeled)
 		if r.Pinned.Tag && r.Pinned.New != r.Pinned.Peeled {
@@ -708,6 +753,7 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 	if r.Revises != 0 {
 		if prev, err := s.getRequest(ctx, r.Revises); err == nil {
 			data["Prev"] = prev
+			data["Requested"] = s.checkRequested(ctx, prev, r)
 			if prev.Pinned.Peeled != "" && r.Pinned.Peeled != "" {
 				data["RangeDiff"] = s.rangeDiff(ctx, prev, r)
 			}

@@ -48,10 +48,13 @@ Components:
 - Approval is single-use and bound to the content shown. If the gate cannot
   record GitHub's answer (timeout, crash), the request ends as `unknown` and is
   never retried automatically.
-- Before approving, the owner can edit the agent-written text: titles and
-  bodies of PRs, issues and comments, and merge commit titles and messages.
-  Edits apply to that request only; `wait` and `status` print them as diffs
-  from the submitted to the approved text.
+- The owner can edit the agent-written text on the request page: titles and
+  bodies of PRs, issues and comments, merge commit titles and messages, and
+  the messages of pushed commits. Approving applies the edits to that request
+  only; the gate does not rewrite pushed commits, so a push with edits can
+  only be denied. Denying sends the edits to the agent as requested changes,
+  and the revision's page shows which of them it made. `wait` and `status`
+  print edits as diffs from the submitted text.
 - REST calls address repositories by id (`/repositories/{id}/...`). Pushes
   re-resolve the name to the stored id right before pushing.
 - Agents authenticate with API keys, created and revoked on the UI's API keys
@@ -267,8 +270,9 @@ Paste into the agent's instruction file and adjust the identity:
   resubmitting.
 - After a deny, read the reason, change what it asks for, and submit a new
   request with `--revises <id>`. Do not resubmit unchanged requests.
-- If the owner edited the text before approving, the output shows the diff.
-  Bring local copies of that text in line with it.
+- If the owner edited the text, the output shows the diff. After an approval,
+  bring local copies of that text in line with it. After a deny, make the
+  requested changes exactly (reword commits as shown) before resubmitting.
 ```
 
 ## Development

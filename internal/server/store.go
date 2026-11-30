@@ -204,8 +204,9 @@ type request struct {
 	Reason         string
 	Result         Result
 	Attachments    []attachment
-	// Edits are the owner's changes to agent-written text, recorded at
-	// approval. Payload keeps what the agent submitted.
+	// Edits are the owner's changes to agent-written text: applied on
+	// approval, or asked for in a revision on denial. Payload keeps what the
+	// agent submitted.
 	Edits []api.Edit
 }
 
@@ -219,7 +220,7 @@ func (r *request) pushes() bool {
 func (r *request) approvedPayload() api.Payload {
 	p := r.Payload
 	for _, e := range r.Edits {
-		v := e.Approved
+		v := e.Edited
 		switch e.Field {
 		case api.FieldTitle:
 			p.Title = &v

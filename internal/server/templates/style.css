@@ -1762,6 +1762,10 @@ img.att, video.att {
   }
 }
 
+[hidden] {
+  display: none !important;
+}
+
 .edit-section {
   margin: 0 0 16px;
 }
@@ -1773,14 +1777,113 @@ img.att, video.att {
   gap: 14px;
 }
 
-.edit-fields > button[hidden] {
-  display: none;
-}
-
 .edit-fields .field-hint {
   margin: 0;
 }
 
-.edit-fields input[type="text"] {
+.edit-field input[type="text"] {
   width: 100%;
+}
+
+.edit-field-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.edit-badge {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--warn-ink);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+  border-radius: 999px;
+  padding: 0 8px;
+}
+
+.edit-revert {
+  margin-left: auto;
+}
+
+.edit-field.is-edited input,
+.edit-field.is-edited textarea {
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
+}
+
+.edit-diff {
+  margin: 0;
+  border: 1px solid var(--warn-border);
+  border-radius: var(--radius);
+  padding: 8px 0;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.commit-edit {
+  margin: 0 14px 10px;
+}
+
+.commit-edit > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--accent);
+  margin-bottom: 8px;
+}
+
+details.has-edits > summary::after {
+  content: "edited";
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--warn-ink);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+  border-radius: 999px;
+  padding: 0 8px;
+  margin-left: 8px;
+}
+
+.edits-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  font-size: 13px;
+  color: var(--warn-ink);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+  border-radius: var(--radius-lg);
+}
+
+.edits-bar-text {
+  flex: 1 1 280px;
+}
+
+.requested-checks h4 {
+  margin: 12px 0 6px;
+  font-size: 13px;
+}
+
+.requested-checks ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+}
+
+.req-done {
+  color: var(--approve-ink);
+}
+
+.req-missing {
+  color: var(--danger-ink);
+}
+
+.decision-card button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
