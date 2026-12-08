@@ -31,9 +31,9 @@ in
       default = null;
       example = "/run/secrets/gh-gate-key";
       description = ''
-        File holding the agent's API key, created on the gate's API keys page.
-        The agent's account must be able to read it. Without it, the key comes
-        from GH_GATE_KEY_FILE or GH_GATE_KEY.
+        File holding the agent's API key (created on the gate's API keys page),
+        readable by the agent's account. If unset, the CLI falls back to
+        GH_GATE_KEY_FILE and GH_GATE_KEY.
       '';
     };
   };

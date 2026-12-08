@@ -114,7 +114,7 @@ func (s *Server) editableFields(ctx context.Context, r *request) ([]editField, e
 	draft := editField{Name: api.FieldDraft, Label: "Draft", Value: strconv.FormatBool(p.Draft != nil && *p.Draft), Checkbox: true}
 	body := editField{Name: api.FieldBody, Label: "Body (Markdown)", Value: str(p.Body), Multiline: true}
 	if len(r.Attachments) > 0 {
-		body.Hint = "Attachments are referenced as " + api.AttachmentScheme + "N; removing a reference leaves that attachment unposted."
+		body.Hint = "Attachments use " + api.AttachmentScheme + "N placeholders. Removing one skips uploading that file."
 	}
 	// A tag object names its commit, so nothing under a tag is offered for
 	// editing.
@@ -163,8 +163,8 @@ func (s *Server) editableFields(ctx context.Context, r *request) ([]editField, e
 			return nil, nil
 		}
 		return []editField{
-			{Name: api.FieldCommitTitle, Label: "Merge commit title", Value: p.CommitTitle, Hint: "Empty uses GitHub's default."},
-			{Name: api.FieldCommitMessage, Label: "Merge commit message", Value: p.CommitMessage, Multiline: true, Hint: "Empty uses GitHub's default."},
+			{Name: api.FieldCommitTitle, Label: "Merge commit title", Value: p.CommitTitle, Hint: "Leave blank for GitHub's default."},
+			{Name: api.FieldCommitMessage, Label: "Merge commit message", Value: p.CommitMessage, Multiline: true, Hint: "Leave blank for GitHub's default."},
 		}, nil
 	}
 	return nil, nil
@@ -340,7 +340,7 @@ func (s *Server) approvableEdits(ctx context.Context, r *request, form url.Value
 	}
 	for _, e := range edits {
 		if !approvableField(e.Field) {
-			return nil, errf(400, "the gate does not rewrite pushed commits, so %s cannot be approved: deny the request to send your edits to the agent, or clear them to approve", editName(e))
+			return nil, errf(400, "cannot approve edits to %s because gh-gate does not rewrite pushed commits; deny the request to send them back, or clear them to approve", editName(e))
 		}
 	}
 	return edits, nil
@@ -392,7 +392,7 @@ func (s *Server) parseEdits(ctx context.Context, r *request, form url.Values) ([
 		if f.Name == api.FieldBody {
 			for _, m := range rePlaceholder.FindAllStringSubmatch(v, -1) {
 				if i, err := strconv.Atoi(m[1]); err != nil || i >= len(r.Attachments) {
-					return nil, errf(400, "body references attachment %s, which the request does not have", m[0])
+					return nil, errf(400, "body references unknown attachment %s", m[0])
 				}
 			}
 		}
@@ -516,7 +516,7 @@ func (s *Server) checkRequested(ctx context.Context, prev, cur *request) []reque
 			return whose + " ended before its upload"
 		}
 		if _, err := os.Stat(s.receiveDir(r.ID)); err != nil {
-			return "the objects " + whose + " pushed are no longer kept"
+			return "pushed objects for " + whose + " are no longer kept"
 		}
 		return ""
 	}
@@ -570,7 +570,7 @@ func (s *Server) checkRequested(ctx context.Context, prev, cur *request) []reque
 				}
 			}
 			if len(match) == 0 {
-				c.Unknown = "no incoming commit of the revision has the same changes"
+				c.Unknown = "no incoming commit matches the original diff"
 			}
 			for _, rc := range match {
 				if m, ok := curMsgs[rc]; ok && norm(e.Field, m) == e.Edited {

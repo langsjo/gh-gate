@@ -2,14 +2,14 @@
 <div class="page-head">
 <div>
 <h1>History</h1>
-<p class="page-subtitle">Full audit log of requests submitted through the gate.</p>
+<p class="page-subtitle">All requests submitted to the gate.</p>
 </div>
 </div>
 
 <form method="get" action="/history" class="filter-bar">
 <div class="field">
 <label for="filter-repo">Repository</label>
-<input id="filter-repo" name="repo" value="{{.Repo}}" placeholder="Filter by owner/repo" class="mono">
+<input id="filter-repo" name="repo" value="{{.Repo}}" placeholder="owner/repo" class="mono">
 </div>
 <div class="field field-compact">
 <label for="filter-state">State</label>

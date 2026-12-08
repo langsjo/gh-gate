@@ -274,7 +274,7 @@ func TestTokenExpiryBanner(t *testing.T) {
 	e.fake.TokenExpiry = e.clock.Now().Add(5 * 24 * 3600e9).UTC().Format("2006-01-02 15:04:05 MST")
 	e.submit("issue", "create", testRepo, "--title", "x")
 	_, body := e.uiDo("GET", "/", nil)
-	if !strings.Contains(body, "The GitHub token expires") {
+	if !strings.Contains(body, "GitHub token expires") {
 		t.Fatal("token banner missing")
 	}
 }

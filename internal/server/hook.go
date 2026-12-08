@@ -109,7 +109,7 @@ func RunPreReceive(stdin io.Reader, stderr io.Writer) int {
 		return refuse("this reservation only accepts %s", reserved)
 	}
 	if strings.Trim(u[0], "0") != "" {
-		return refuse("%s was already uploaded; reservations accept one upload", reserved)
+		return refuse("%s already uploaded; reservations accept a single upload", reserved)
 	}
 	newOID := u[1]
 	if strings.Trim(newOID, "0") == "" {

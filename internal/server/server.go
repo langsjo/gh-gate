@@ -209,7 +209,7 @@ func (s *Server) recover(ctx context.Context) error {
 	}
 	for _, r := range rows {
 		s.db.ExecContext(ctx, `UPDATE requests SET state = ?, finished_at = ?, result = ? WHERE id = ? AND state = ?`,
-			api.StateUnknown, s.now().Unix(), mustJSON(Result{Error: "the gate stopped before the outcome was recorded; check GitHub before resubmitting"}),
+			api.StateUnknown, s.now().Unix(), mustJSON(Result{Error: "server restarted before recording the outcome; check GitHub before resubmitting"}),
 			r.ID, api.StateExecuting)
 		s.logEvent(ctx, s.db, r.ID, 0, api.StateUnknown, "interrupted by restart")
 	}

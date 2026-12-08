@@ -26,15 +26,15 @@ const ExitRefused = 65
 
 const usage = `usage: gh-gate --url URL [--key-file FILE] <command> [flags]
 
-The API key comes from --key-file, else the file named by GH_GATE_KEY_FILE,
-else GH_GATE_KEY. Keys are created on the gate's API keys page.
+API key lookup order: --key-file, the file at GH_GATE_KEY_FILE, then GH_GATE_KEY.
+Create keys on the gate's API keys page.
 
-Commands that create a request (all need --thread, --project, --why, --model;
-optional --revises ID and --wait):
+Request commands (require --thread, --project, --why, --model;
+optional --revises ID, --wait):
   push <owner/repo> <src>:<dst> [--force]     push a commit or tag; ":<dst>" deletes
   pr create <owner/repo> [--base B] [--head H] [--push [--force]] --title T [--body B | --body-file F] [--draft] [--attach FILE[#alt]]...
-                 --head defaults to the current branch, --base to the repository's default branch;
-                 --push pushes the local head branch and opens the PR from it, under one approval
+                 --head defaults to the current branch, --base to the repo's default branch;
+                 --push stages and pushes the local head branch before opening the PR
   pr edit <owner/repo> <n> [--title T] [--body B | --body-file F] [--base B] [--close | --reopen] [--attach ...]
   pr edit <owner/repo> <n> --draft | --ready
   pr merge <owner/repo> <n> --method merge|squash|rebase [--commit-title T] [--commit-message M]
@@ -48,14 +48,14 @@ optional --revises ID and --wait):
 
 Other commands:
   wait <id>      wait for the outcome
-  status <id>    show the current state
-  patch <id>     print the file changes requested on a denied push, for git apply
+  status <id>    show current state
+  patch <id>     print requested file changes from a denied push (for git apply)
   cancel <id>    cancel a pending request
   list           list your pending requests
 
-Exit codes of wait (and of --wait): 0 done, 1 denied, 2 GitHub refused,
+Exit codes for wait / --wait: 0 done, 1 denied, 2 GitHub refused,
 3 expired or cancelled, 4 outcome unknown (check GitHub before resubmitting).
-Other: 64 usage error, 65 the gate refused the request, 69 gate unreachable.
+Other: 64 usage error, 65 request refused, 69 gate unreachable.
 `
 
 type cli struct {
@@ -364,7 +364,7 @@ func readKey(keyFile string) (string, error) {
 	}
 	key = strings.TrimSpace(key)
 	if key == "" {
-		return "", errors.New("an API key is required: pass --key-file or set GH_GATE_KEY_FILE or GH_GATE_KEY")
+		return "", errors.New("API key is required: pass --key-file, or set GH_GATE_KEY_FILE or GH_GATE_KEY")
 	}
 	if strings.ContainsAny(key, "\r\n") {
 		return "", errors.New("the API key must be a single line")
@@ -507,9 +507,9 @@ func (c *cli) describeEdits(r *api.Request) {
 	}
 	out := c.stdout
 	if r.State == api.StateDenied {
-		fmt.Fprintln(out, "The owner requests these changes in the revision (- submitted, + requested):")
+		fmt.Fprintln(out, "Requested changes (- submitted, + requested):")
 	} else {
-		fmt.Fprintln(out, "The owner edited this request before approving it. The approved text, not what you submitted, is what the gate sends to GitHub (- submitted, + approved):")
+		fmt.Fprintln(out, "Edited by the owner before approval (- submitted, + approved):")
 	}
 	messages := false
 	for _, e := range r.Edits {
@@ -534,7 +534,7 @@ func (c *cli) describeEdits(r *api.Request) {
 		}
 	}
 	if messages {
-		fmt.Fprintln(out, "Reword those commits so their messages match exactly, for example with git rebase -i.")
+		fmt.Fprintln(out, "Reword those commits to match (for example with git rebase -i).")
 	}
 	if r.Patch != "" {
 		fmt.Fprintln(out, "file changes:")
@@ -546,7 +546,7 @@ func (c *cli) describeEdits(r *api.Request) {
 		if !strings.HasSuffix(r.Patch, "\n") {
 			fmt.Fprintln(out)
 		}
-		fmt.Fprintf(out, "Apply them on top of the pushed commit with: gh-gate patch %d | git apply\nThen commit them.\n", r.ID)
+		fmt.Fprintf(out, "Apply on top of the pushed commit and commit:\n  gh-gate patch %d | git apply\n", r.ID)
 	}
 }
 
@@ -739,9 +739,9 @@ func (c *cli) prCreate(args []string) error {
 	var bf bodyFlags
 	cm.register(fs)
 	bf.register(fs)
-	base := fs.String("base", "", "base branch (default: the repository's default branch)")
-	head := fs.String("head", "", "head branch, or fork-owner:branch (default: the current branch)")
-	push := fs.Bool("push", false, "push the local head branch before creating the PR, under the same approval")
+	base := fs.String("base", "", "base branch (defaults to repository default)")
+	head := fs.String("head", "", "head branch or fork-owner:branch (defaults to current branch)")
+	push := fs.Bool("push", false, "push the local head branch before creating the PR")
 	force := fs.Bool("force", false, "with --push: allow a non-fast-forward update")
 	title := fs.String("title", "", "title")
 	draft := fs.Bool("draft", false, "open as draft")
@@ -773,7 +773,7 @@ func (c *cli) prCreate(args []string) error {
 		*head = branch
 	}
 	if *push && strings.Contains(*head, ":") {
-		return usageError("--push pushes a branch of <owner/repo>; it cannot push to a fork")
+		return usageError("--push only pushes to <owner/repo>, not to a fork")
 	}
 	body, files, err := bf.resolve(c.stdin)
 	if err != nil {

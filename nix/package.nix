@@ -61,7 +61,7 @@ buildGoModule (finalAttrs: {
   };
 
   meta = {
-    description = "GitHub actions on the owner's account, approved per request";
+    description = "Approval gate for AI agents acting on your GitHub account";
     homepage = "https://github.com/langsjo/gh-gate";
     license = lib.licenses.mit;
     mainProgram = "gh-gate";

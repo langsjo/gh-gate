@@ -2,15 +2,15 @@
 <div class="page-head">
 <div>
 <h1>API keys</h1>
-<p class="page-subtitle">Agents authenticate to the agent API with a key. Each key is one requester: grants, reservations and request ownership are bound to it. Revoking a key also revokes its grants.</p>
+<p class="page-subtitle">Each key identifies one agent and owns its requests and grants. Revoking a key also revokes its grants.</p>
 </div>
 </div>
 
 {{with .Created}}
 <div class="panel panel-pad">
-<p><strong>Key “{{.Name}}” created (key:{{.ID}}).</strong> Copy it now; it is not shown again.</p>
+<p><strong>Key "{{.Name}}" created (key:{{.ID}}).</strong> Copy it now; it will not be shown again.</p>
 <pre class="mono">{{$.Token}}</pre>
-<p class="field-hint">Store it in a file the agent's account can read and pass it with <span class="mono">--key-file</span> or <span class="mono">GH_GATE_KEY</span>.</p>
+<p class="field-hint">Save it to a file readable by the agent and pass it via <span class="mono">--key-file</span> or <span class="mono">GH_GATE_KEY</span>.</p>
 </div>
 {{end}}
 
@@ -43,7 +43,7 @@
 </table>
 </div>
 {{else}}
-<div class="empty-state"><p>No active keys. Agents cannot submit requests until a key exists.</p></div>
+<div class="empty-state"><p>No active keys. Create one so agents can submit requests.</p></div>
 {{end}}
 
 <h2>Create</h2>

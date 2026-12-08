@@ -43,7 +43,7 @@ func validKeyName(name string) bool {
 func (s *Server) createKey(ctx context.Context, name string) (*apiKey, string, error) {
 	name = strings.TrimSpace(name)
 	if !validKeyName(name) {
-		return nil, "", errf(400, "key name must be 1 to 64 characters without control characters")
+		return nil, "", errf(400, "key name must be 1-64 printable characters")
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -57,7 +57,7 @@ func (s *Server) createKey(ctx context.Context, name string) (*apiKey, string, e
 		return nil, "", err
 	}
 	if n > 0 {
-		return nil, "", errf(400, "a key named %q already exists or existed", name)
+		return nil, "", errf(400, "key name %q is already taken or was previously used", name)
 	}
 	token := keyTokenPrefix + randomToken()
 	now := s.now()
@@ -101,7 +101,7 @@ func (s *Server) keyByToken(ctx context.Context, token string) (*apiKey, error) 
 	var used int64
 	err := s.db.QueryRowContext(ctx, `SELECT id, name, last_used_at FROM api_keys WHERE token_hash = ? AND revoked_at = 0`, hashToken(token)).Scan(&k.ID, &k.Name, &used)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, errf(401, "the API key is not valid or was revoked")
+		return nil, errf(401, "invalid or revoked API key")
 	}
 	if err != nil {
 		return nil, err

@@ -2,7 +2,7 @@
 {{define "editfield"}}
 <div class="field edit-field" data-edit>
 <div class="edit-field-head"><label for="{{.FormName}}">{{.Label}}</label><span class="edit-badge" hidden>edited</span><button type="button" class="btn btn-sm edit-revert" hidden>Revert</button></div>
-{{if .Checkbox}}<input type="hidden" name="{{.FormName}}" value="false" form="decide-form"><label class="check-item"><input type="checkbox" id="{{.FormName}}" name="{{.FormName}}" value="true" form="decide-form" data-edit-input{{if eq .Value "true"}} checked{{end}}> open the pull request as a draft</label>
+{{if .Checkbox}}<input type="hidden" name="{{.FormName}}" value="false" form="decide-form"><label class="check-item"><input type="checkbox" id="{{.FormName}}" name="{{.FormName}}" value="true" form="decide-form" data-edit-input{{if eq .Value "true"}} checked{{end}}> Open as draft</label>
 {{else if .Path}}<div class="code-editor"><pre class="code-gutter mono" aria-hidden="true" data-gutter>{{.LineNumbers}}</pre><textarea id="{{.FormName}}" name="{{.FormName}}" form="decide-form" rows="{{.Rows}}" class="mono" data-edit-input wrap="off" spellcheck="false" data-blocks-approve>
 {{.Value}}</textarea></div>
 {{else if .Multiline}}<textarea id="{{.FormName}}" name="{{.FormName}}" form="decide-form" rows="{{.Rows}}" class="mono" data-edit-input{{if .Commit}} data-trim{{end}}{{if not .Approvable}} data-blocks-approve{{end}}>
@@ -15,7 +15,7 @@
 wraps the shown value in [data-inline-view] inside a [data-edit][data-inline]
 element and places these parts around it. */}}
 {{define "inline-tools"}}<span class="inline-tools"><span class="edit-badge" hidden>edited</span><button type="button" class="btn btn-sm" data-inline-edit hidden>Edit</button><button type="button" class="btn btn-sm edit-revert" hidden>Revert</button></span>{{end}}
-{{define "inline-edited"}}<div class="inline-edited" data-inline-edited hidden>{{if .Multiline}}<span class="field-hint">Edited text (Markdown is not previewed):</span>{{end}}<pre class="inline-value{{if .Multiline}} inline-value-block{{end}}"{{with .Hint}} data-empty="{{.}}"{{end}}></pre></div>{{end}}
+{{define "inline-edited"}}<div class="inline-edited" data-inline-edited hidden>{{if .Multiline}}<span class="field-hint">Edited text (raw Markdown):</span>{{end}}<pre class="inline-value{{if .Multiline}} inline-value-block{{end}}"{{with .Hint}} data-empty="{{.}}"{{end}}></pre></div>{{end}}
 {{define "inline-editor"}}<div class="inline-editor" data-inline-editor hidden>
 {{if .Multiline}}<textarea id="{{.FormName}}" name="{{.FormName}}" form="decide-form" rows="{{.Rows}}" class="mono" data-edit-input aria-label="{{.Label}}">
 {{.Value}}</textarea>{{else}}<input type="text" id="{{.FormName}}" name="{{.FormName}}" form="decide-form" value="{{.Value}}" class="mono" data-edit-input aria-label="{{.Label}}">{{end}}
@@ -27,9 +27,9 @@ element and places these parts around it. */}}
 {{define "draft-box"}}<div class="inline-edit" data-edit><input type="hidden" name="{{.FormName}}" value="false" form="decide-form"><label class="check-item"><input type="checkbox" id="{{.FormName}}" name="{{.FormName}}" value="true" form="decide-form" data-edit-input{{if eq .Value "true"}} checked{{end}}> draft</label><span class="edit-badge" hidden>edited</span><button type="button" class="btn btn-sm edit-revert" hidden>Revert</button></div>{{end}}
 {{define "bodyview"}}{{$r := .R}}{{if not $r.Payload.Body}}<p class="muted">No body.</p>
 {{else if .BodyBlank}}
-<p class="warn">The rendered preview is empty; review the raw Markdown below.</p>
+<p class="warn">Rendered preview is empty. Check the raw Markdown below.</p>
 {{else}}
-{{if .BodyIncomplete}}<p class="warn">The body contains HTML or images from other hosts, which the preview may not show; review the raw Markdown below.</p>{{end}}
+{{if .BodyIncomplete}}<p class="warn">Body includes raw HTML or external images that are hidden here. Check the raw Markdown below.</p>{{end}}
 <div class="markdown">{{.Body}}</div>
 {{end}}
 {{if $r.Payload.Body}}<div class="raw-md"><details{{if or .BodyBlank .BodyIncomplete}} open{{end}}><summary>Raw Markdown</summary><pre>{{deref $r.Payload.Body}}</pre></details></div>{{end}}{{end}}
@@ -85,32 +85,32 @@ element and places these parts around it. */}}
 <div class="banner-stack">
 {{if $r.Payload.Ref}}
 {{if $r.Pinned.Delete}}<div class="banner">Deletes {{$r.Payload.Ref}}</div>{{end}}
-{{if $r.Pinned.Force}}<div class="banner">Force update: not a fast-forward of the current tip</div>{{end}}
+{{if $r.Pinned.Force}}<div class="banner">Force update: not a fast-forward</div>{{end}}
 {{if $r.Pinned.Tag}}<div class="banner">Tag</div>{{end}}
 {{if $r.Pinned.Workflows}}<div class="banner">Changes under .github/workflows/</div>{{end}}
 {{end}}
 {{if eq $r.Kind "pr-edit"}}
-{{if $r.Payload.Base}}<div class="banner">Changes the base from {{$r.Pinned.BaseRef}} to {{deref $r.Payload.Base}}</div>{{end}}
+{{if $r.Payload.Base}}<div class="banner">Changes base branch from {{$r.Pinned.BaseRef}} to {{deref $r.Payload.Base}}</div>{{end}}
 {{if $r.Payload.State}}<div class="banner">Sets state to {{deref $r.Payload.State}}</div>{{end}}
 {{end}}
 </div>
 {{end}}
 
-{{if .KeyInactive}}<div class="banner-stack"><div class="banner">The requester's API key is revoked or predates API keys</div></div>{{end}}
+{{if .KeyInactive}}<div class="banner-stack"><div class="banner">Requester's API key is revoked or predates API keys</div></div>{{end}}
 
 <div class="trust-grid">
 <section class="trust-card verified">
-<h3 class="trust-title">Requester (verified by the gate)</h3>
+<h3 class="trust-title">Requester (verified)</h3>
 <dl class="kv-grid">
 <div class="kv-item full"><dt>Identity</dt><dd>{{$r.RequesterLabel}} <span class="mono muted">({{$r.RequesterID}})</span></dd></div>
 <div class="kv-item"><dt>Caller IP</dt><dd class="mono">{{$r.CallerIP}}</dd></div>
-<div class="kv-item"><dt>Repository id</dt><dd class="mono">{{$r.RepoID}}</dd></div>
+<div class="kv-item"><dt>Repository ID</dt><dd class="mono">{{$r.RepoID}}</dd></div>
 <div class="kv-item full"><dt>Created</dt><dd class="mono">{{time $r.CreatedAt}}</dd></div>
 </dl>
 </section>
 
 <section class="untrusted">
-<h3 class="trust-title">Written by the agent (untrusted)</h3>
+<h3 class="trust-title">Agent metadata (untrusted)</h3>
 <dl class="kv-grid">
 <div class="kv-item"><dt>Project</dt><dd>{{$r.Fields.Project}}</dd></div>
 <div class="kv-item"><dt>Thread</dt><dd>{{$r.Fields.Thread}}</dd></div>
@@ -124,7 +124,7 @@ element and places these parts around it. */}}
 <section class="outcome-card">
 <h2>Outcome</h2>
 <dl class="kv-grid">
-{{with $r.Reason}}<div class="kv-item full"><dt>Deny reason</dt><dd>{{.}}</dd></div>{{end}}
+{{with $r.Reason}}<div class="kv-item full"><dt>Denial reason</dt><dd>{{.}}</dd></div>{{end}}
 {{with $r.Result.URL}}<div class="kv-item full"><dt>URL</dt><dd>{{if is_url .}}<a href="{{.}}" rel="noopener noreferrer">{{.}}</a>{{else}}{{.}}{{end}}</dd></div>{{end}}
 {{with $r.Result.SHA}}<div class="kv-item full"><dt>SHA</dt><dd class="sha">{{.}}</dd></div>{{end}}
 {{with $r.Result.Note}}<div class="kv-item full"><dt>Note</dt><dd>{{.}}</dd></div>{{end}}
@@ -138,7 +138,7 @@ element and places these parts around it. */}}
 {{with .Prev}}
 <section class="revision-card">
 <h3>Revision of <a href="/requests/{{.ID}}">#{{.ID}}</a> <span class="state state-{{.State}}">{{.State}}</span></h3>
-{{if .Reason}}<div class="deny-quote">Deny reason: {{.Reason}}</div>{{end}}
+{{if .Reason}}<div class="deny-quote">Denial reason: {{.Reason}}</div>{{end}}
 {{with $.Requested}}
 <div class="requested-checks">
 <h4>Changes requested on #{{$r.Revises}}</h4>
@@ -167,11 +167,11 @@ element and places these parts around it. */}}
 <dl class="meta-strip">
 <div class="form-span-full"><dt>Title</dt><dd>{{template "title-field" $}}</dd></div>
 <div><dt>Draft</dt><dd>{{with index $.EditFields "draft"}}{{template "draft-box" .}}{{else}}{{if deref_bool $r.Payload.Draft}}yes{{else}}no{{end}}{{end}}</dd></div>
-<div><dt>Base</dt><dd><span class="mono">{{deref $r.Payload.Base}}</span><br><span class="muted mono">{{$r.Pinned.BaseSHA}}</span> <span class="field-hint">(for information; GitHub uses the live tip)</span></dd></div>
+<div><dt>Base</dt><dd><span class="mono">{{deref $r.Payload.Base}}</span><br><span class="muted mono">{{$r.Pinned.BaseSHA}}</span> <span class="field-hint">(snapshot; GitHub uses the live tip)</span></dd></div>
 {{if $r.Payload.Ref}}
-<div><dt>Head</dt><dd><span class="mono">{{$r.Payload.Head}}</span><br><span class="muted mono">{{if $r.Pinned.HeadSHA}}{{$r.Pinned.HeadSHA}}{{else}}waiting for the upload{{end}}</span> <span class="field-hint">(pushed by this request; GitHub opens the PR from the branch's tip at that moment, and the outcome notes it if another push landed in between)</span></dd></div>
+<div><dt>Head</dt><dd><span class="mono">{{$r.Payload.Head}}</span><br><span class="muted mono">{{if $r.Pinned.HeadSHA}}{{$r.Pinned.HeadSHA}}{{else}}waiting for upload{{end}}</span> <span class="field-hint">(pushed on approval; the outcome notes if the branch moved before the PR opened)</span></dd></div>
 {{else}}
-<div><dt>Head</dt><dd><span class="mono">{{$r.Payload.Head}}</span><br><span class="muted mono">{{if $r.Pinned.HeadSHA}}{{$r.Pinned.HeadSHA}}{{else}}unknown{{end}}</span> <span class="field-hint">(for information; GitHub uses the live tip)</span></dd></div>
+<div><dt>Head</dt><dd><span class="mono">{{$r.Payload.Head}}</span><br><span class="muted mono">{{if $r.Pinned.HeadSHA}}{{$r.Pinned.HeadSHA}}{{else}}unknown{{end}}</span> <span class="field-hint">(snapshot; GitHub uses the live tip)</span></dd></div>
 {{end}}
 </dl>
 {{end}}
@@ -206,13 +206,13 @@ element and places these parts around it. */}}
 <dl class="meta-strip">
 <div><dt>Method</dt><dd><span class="pill pill-mono">{{$r.Payload.Method}}</span></dd></div>
 <div><dt>Head (pinned, atomic)</dt><dd class="sha">{{$r.Pinned.HeadSHA}}</dd></div>
-<div><dt>Base</dt><dd><span class="mono">{{$r.Pinned.BaseRef}}</span><br><span class="muted mono">{{$r.Pinned.BaseSHA}}</span> <span class="field-hint">(for information)</span></dd></div>
+<div><dt>Base</dt><dd><span class="mono">{{$r.Pinned.BaseRef}}</span><br><span class="muted mono">{{$r.Pinned.BaseSHA}}</span> <span class="field-hint">(snapshot)</span></dd></div>
 {{with index $.EditFields "commit_title"}}<div class="form-span-full"><dt>Commit title</dt><dd><div class="inline-edit" data-edit data-inline><span data-inline-view>{{if .Value}}{{.Value}}{{else}}<span class="muted">GitHub's default</span>{{end}}</span>{{template "inline-edited" .}}{{template "inline-tools" .}}{{template "inline-editor" .}}</div></dd></div>
 {{else}}{{with $r.Payload.CommitTitle}}<div><dt>Commit title</dt><dd>{{.}}</dd></div>{{end}}{{end}}
 {{with index $.EditFields "commit_message"}}<div class="form-span-full"><dt>Commit message</dt><dd><div class="inline-edit" data-edit data-inline><div data-inline-view>{{if .Value}}<pre class="code-block">{{.Value}}</pre>{{else}}<span class="muted">GitHub's default</span>{{end}}</div>{{template "inline-tools" .}}{{template "inline-edited" .}}{{template "inline-editor" .}}</div></dd></div>
 {{else}}{{with $r.Payload.CommitMessage}}<div class="form-span-full"><dt>Commit message</dt><dd><pre class="code-block">{{.}}</pre></dd></div>{{end}}{{end}}
 </dl>
-<p class="warn">The head commit is pinned through GitHub's sha parameter. The base branch name is re-checked right before the merge call to detect retargeting. That check is not atomic, and new commits on the base branch are not refused.</p>
+<p class="warn">The head commit is pinned via GitHub's sha parameter. The base branch name is re-checked right before merging to catch retargeting, though that check is not atomic and new commits on the base branch are allowed.</p>
 {{end}}
 
 {{if eq $r.Kind "issue-create"}}
@@ -236,18 +236,18 @@ element and places these parts around it. */}}
 
 {{with index $.EditFields "body"}}
 <div class="inline-edit inline-block" data-edit data-inline>
-<div class="inline-head"><h3>Body as it will be posted</h3>{{template "inline-tools" .}}</div>
+<div class="inline-head"><h3>Body</h3>{{template "inline-tools" .}}</div>
 <div data-inline-view>{{template "bodyview" $}}</div>
 {{template "inline-edited" .}}
 {{template "inline-editor" .}}
 </div>
 {{else}}{{if $r.Payload.Body}}
-<h3>Body as it will be posted</h3>
+<h3>Body</h3>
 {{template "bodyview" $}}
 {{end}}{{end}}
 
 {{with .Attachments}}
-<h3>Attachments, uploaded to GitHub only after approval</h3>
+<h3>Attachments (uploaded on approval)</h3>
 <div class="att-grid">
 {{range .}}
 <div class="att-card">
@@ -264,16 +264,16 @@ element and places these parts around it. */}}
 {{end}}
 
 {{if $r.Payload.Ref}}
-<h2>{{if eq $r.Kind "pr-create"}}Push the head branch to{{else}}Push to{{end}} <span class="mono">{{$r.Payload.Ref}}</span></h2>
-{{if eq $r.Kind "pr-create"}}<p class="field-hint">Approval pushes this branch, then creates the pull request above. If the push fails, no pull request is created.</p>{{end}}
+<h2>{{if eq $r.Kind "pr-create"}}Push head branch to{{else}}Push to{{end}} <span class="mono">{{$r.Payload.Ref}}</span></h2>
+{{if eq $r.Kind "pr-create"}}<p class="field-hint">Approving pushes this branch first and opens the PR only if the push succeeds.</p>{{end}}
 <dl class="meta-strip">
 <div><dt>Current tip (lease)</dt><dd class="sha">{{if $r.Pinned.Old}}{{$r.Pinned.Old}}{{else}}<span class="muted">(ref does not exist)</span>{{end}}</dd></div>
 {{if $r.Pinned.New}}<div><dt>New object</dt><dd class="sha">{{$r.Pinned.New}}{{if ne $r.Pinned.New $r.Pinned.Peeled}}<br><span class="muted">tag object; commit {{$r.Pinned.Peeled}}</span>{{end}}</dd></div>{{end}}
 {{if $r.Pinned.Base}}<div><dt>Net diff base</dt><dd class="sha">{{$r.Pinned.Base}}</dd></div>{{end}}
 </dl>
-{{if eq $r.State "reserved"}}<p class="warn">Waiting for the upload.</p>{{end}}
+{{if eq $r.State "reserved"}}<p class="warn">Waiting for git upload.</p>{{end}}
 {{with .TagObject}}
-<div class="raw-md"><details open><summary>Tag object, published with the tag</summary><pre>{{.}}</pre></details></div>
+<div class="raw-md"><details open><summary>Tag object</summary><pre>{{.}}</pre></details></div>
 {{end}}
 {{with .NetDiff}}
 <details class="diff-section" open>
@@ -295,7 +295,7 @@ element and places these parts around it. */}}
 {{end}}
 {{with .OtherEdits}}
 <details class="diff-section" open>
-<summary>Commits and files past the end of the preview</summary>
+<summary>Commits and files omitted from preview</summary>
 {{range .}}<details class="commit-edit{{if .Path}} file-edit{{end}}"><summary>{{if .Commit}}Edit message of <span class="mono">{{short .Commit}}</span>{{else}}Edit file <span class="mono">{{.Path}}</span>{{end}}</summary>{{template "editfield" .}}</details>
 {{end}}
 </details>
@@ -312,18 +312,18 @@ element and places these parts around it. */}}
 <section id="decision" class="decision-section">
 <h2>Decision</h2>
 {{with $d}}<p class="decision-summary">
-{{- if eq .Choice "deny"}}Denied by the owner
+{{- if eq .Choice "deny"}}Denied
 {{- else if eq .Choice "auto"}}Approved by grant <span class="mono">#{{.GrantID}}</span>
-{{- else if eq .Choice "similar"}}Approved by the owner, creating grant <span class="mono">#{{.GrantID}}</span> for similar requests
-{{- else if and (eq .Choice "approve") .GrantID}}Approved by the owner, creating grant <span class="mono">#{{.GrantID}}</span>
-{{- else if eq .Choice "approve"}}Approved by the owner
-{{- else}}No decision was made; the request is {{$r.State}}{{end}}
+{{- else if eq .Choice "similar"}}Approved, creating grant <span class="mono">#{{.GrantID}}</span> for similar requests
+{{- else if and (eq .Choice "approve") .GrantID}}Approved, creating grant <span class="mono">#{{.GrantID}}</span>
+{{- else if eq .Choice "approve"}}Approved
+{{- else}}No decision made ({{$r.State}}){{end}}
 {{- if not .At.IsZero}} at <span class="mono">{{time .At}}</span>{{end}}.
-{{- if .Choice}} The decision is final; the form below shows what was chosen.{{end -}}
+{{- if .Choice}} Decision is final. Shown below for reference.{{end -}}
 </p>{{end}}
 {{with $.Edits}}
 {{$denied := eq $r.State "denied"}}
-<h3>{{if $denied}}Changes requested by the owner{{else}}Edited by the owner before approval{{end}}</h3>
+<h3>{{if $denied}}Requested changes{{else}}Edited before approval{{end}}</h3>
 {{range .}}
 <details class="diff-section" open>
 <summary>{{.Field}}: submitted &rarr; {{if $denied}}requested{{else}}approved{{end}}</summary>
@@ -332,9 +332,9 @@ element and places these parts around it. */}}
 {{end}}
 {{end}}
 {{with $.RequestedPatch}}
-{{if not $.Edits}}<h3>Changes requested by the owner</h3>{{end}}
+{{if not $.Edits}}<h3>Requested changes</h3>{{end}}
 <details class="diff-section" open>
-<summary>File changes, sent to the agent as a patch</summary>
+<summary>File changes (sent as a patch)</summary>
 {{template "files" .}}
 </details>
 {{end}}
@@ -345,7 +345,7 @@ element and places these parts around it. */}}
 {{if not $ro}}<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
 <input type="hidden" name="hash" value="{{$r.ContentHash}}">{{end}}
 <h3>Approve grant{{with $d}}{{if eq .Choice "approve" "auto"}} <span class="pill pill-approve">chosen</span>{{end}}{{end}}</h3>
-{{if not $ro}}<p>You may shorten the duration, remove opt-ins or add bindings before approving.</p>{{end}}
+{{if not $ro}}<p>You can shorten the duration, remove opt-ins, or add bindings before approving.</p>{{end}}
 <div class="field">
 <label for="grant-duration">Duration</label>
 <div class="inline-controls">
@@ -357,14 +357,14 @@ element and places these parts around it. */}}
 <div class="field">
 <span class="field-label">Push opt-ins</span>
 <div class="check-group">
-{{if .AllowForce}}<label class="check-item"><input type="checkbox" name="allow_force"{{if $e.AllowForce}} checked{{end}}{{if $ro}} disabled{{end}}> allow force pushes</label>{{end}}
-{{if .AllowDelete}}<label class="check-item"><input type="checkbox" name="allow_delete"{{if $e.AllowDelete}} checked{{end}}{{if $ro}} disabled{{end}}> allow deletion</label>{{end}}
-{{if .AllowWorkflows}}<label class="check-item"><input type="checkbox" name="allow_workflows"{{if $e.AllowWorkflows}} checked{{end}}{{if $ro}} disabled{{end}}> allow .github/workflows/ changes</label>{{end}}
+{{if .AllowForce}}<label class="check-item"><input type="checkbox" name="allow_force"{{if $e.AllowForce}} checked{{end}}{{if $ro}} disabled{{end}}> Force pushes</label>{{end}}
+{{if .AllowDelete}}<label class="check-item"><input type="checkbox" name="allow_delete"{{if $e.AllowDelete}} checked{{end}}{{if $ro}} disabled{{end}}> Branch deletion</label>{{end}}
+{{if .AllowWorkflows}}<label class="check-item"><input type="checkbox" name="allow_workflows"{{if $e.AllowWorkflows}} checked{{end}}{{if $ro}} disabled{{end}}> .github/workflows/ changes</label>{{end}}
 </div>
 </div>
 {{end}}
 <div class="bindings-inset">
-<span class="bindings-inset-label">Bind to the requester's agent-written fields</span>
+<span class="bindings-inset-label">Bind to agent-written fields</span>
 <div class="check-group">
 <label class="check-item"><input type="checkbox" name="bind_thread"{{if $e.Thread}} checked{{end}}{{if $ro}} disabled{{end}}> thread</label>
 <label class="check-item"><input type="checkbox" name="bind_project"{{if $e.Project}} checked{{end}}{{if $ro}} disabled{{end}}> project</label>
@@ -379,8 +379,8 @@ element and places these parts around it. */}}
 {{if not $ro}}<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">{{end}}
 <h3>Deny request{{with $d}}{{if eq .Choice "deny"}} <span class="pill pill-danger">chosen</span>{{end}}{{end}}</h3>
 <div class="field">
-<label for="deny-reason">Deny reason (shown to the agent)</label>
-<textarea id="deny-reason" name="reason" rows="4" placeholder="{{if $ro}}No reason given{{else}}Explain what needs to change before resubmitting{{end}}"{{if $ro}} disabled{{end}}>{{if $ro}}{{$r.Reason}}{{end}}</textarea>
+<label for="deny-reason">Reason (shown to the agent)</label>
+<textarea id="deny-reason" name="reason" rows="4" placeholder="{{if $ro}}No reason given{{else}}What should change before resubmitting?{{end}}"{{if $ro}} disabled{{end}}>{{if $ro}}{{$r.Reason}}{{end}}</textarea>
 </div>
 {{if not $ro}}<div class="decision-actions"><button class="btn-danger-outline">Deny</button></div>{{end}}
 </form>
@@ -397,23 +397,23 @@ element and places these parts around it. */}}
 {{end}}
 {{if $can}}
 <div class="edits-bar" data-edits-bar hidden>
-<span class="edits-bar-text"><strong data-edits-count></strong><span data-editing-note hidden> Save or cancel the open edit to decide.</span><span data-block-note hidden> Approving is unavailable while commit messages or files are edited: the gate does not rewrite pushed commits. Deny to send your edits to the agent as requested changes.</span></span>
+<span class="edits-bar-text"><strong data-edits-count></strong><span data-editing-note hidden> Save or cancel the open edit first.</span><span data-block-note hidden> Commit and file edits cannot be approved directly because gh-gate does not rewrite pushed commits. Deny to send your edits back as requested changes.</span></span>
 <button type="button" class="btn btn-sm" data-clear-edits>Clear all edits</button>
 </div>
 {{end}}
 <div class="decision-grid">
 <div class="decision-card approve-card{{with $d}}{{if eq .Choice "approve" "auto"}} chosen{{else}} not-chosen{{end}}{{end}}">
 <h3>Approve request{{with $d}}{{if eq .Choice "approve" "auto"}} <span class="pill pill-approve">chosen</span>{{end}}{{end}}</h3>
-<p>Single-use approval bound to the exact content hash and pinned references shown above{{if $can}}, with your edits. Approving applies them to this request only; denying sends them to the agent as requested changes{{end}}.</p>
-{{if not $ro}}<div class="decision-actions"><button class="btn-approve" form="decide-form" data-approve>{{if $can}}Approve{{else}}Approve exactly as shown{{end}}</button></div>{{end}}
+<p>Single-use approval bound to the exact content shown above{{if $can}}, including your edits. Approving applies edits to this request only; denying sends them back to the agent{{end}}.</p>
+{{if not $ro}}<div class="decision-actions"><button class="btn-approve" form="decide-form" data-approve>{{if $can}}Approve{{else}}Approve as shown{{end}}</button></div>{{end}}
 </div>
 
 <div class="decision-card deny-card{{with $d}}{{if eq .Choice "deny"}} chosen{{else}} not-chosen{{end}}{{end}}">
 <h3>Deny request{{with $d}}{{if eq .Choice "deny"}} <span class="pill pill-danger">chosen</span>{{end}}{{end}}</h3>
 <div class="field">
-<label for="deny-reason">Deny reason (shown to the agent)</label>
-<textarea id="deny-reason" name="reason" rows="3" placeholder="{{if $ro}}No reason given{{else}}Explain what needs to change before resubmitting{{end}}"{{if $ro}} disabled{{else}} form="decide-form"{{end}}>{{if $ro}}{{$r.Reason}}{{end}}</textarea>
-{{if $can}}<span class="field-hint">Your edits are sent with the denial as requested changes.</span>{{end}}
+<label for="deny-reason">Reason (shown to the agent)</label>
+<textarea id="deny-reason" name="reason" rows="3" placeholder="{{if $ro}}No reason given{{else}}What should change before resubmitting?{{end}}"{{if $ro}} disabled{{else}} form="decide-form"{{end}}>{{if $ro}}{{$r.Reason}}{{end}}</textarea>
+{{if $can}}<span class="field-hint">Your edits are included as requested changes.</span>{{end}}
 </div>
 {{if not $ro}}<div class="decision-actions"><button class="btn-danger-outline" form="decide-form" formaction="/requests/{{$r.ID}}/deny" data-deny>Deny</button></div>{{end}}
 </div>
@@ -431,7 +431,7 @@ element and places these parts around it. */}}
 </div>
 <div class="grant-terms-box">Grant terms: {{terms $t}}, from {{$r.RequesterLabel}} ({{$r.RequesterID}}).</div>
 <div class="bindings-inset">
-<span class="bindings-inset-label">Also bind to (agent-written, untrusted)</span>
+<span class="bindings-inset-label">Optional bindings (agent-written, untrusted)</span>
 <div class="check-group">
 <label class="check-item"><input type="checkbox" name="bind_thread"{{if $t.Thread}} checked{{end}}{{if $ro}} disabled{{else}} form="decide-form"{{end}}> thread "{{$r.Fields.Thread}}"</label>
 <label class="check-item"><input type="checkbox" name="bind_project"{{if $t.Project}} checked{{end}}{{if $ro}} disabled{{else}} form="decide-form"{{end}}> project "{{$r.Fields.Project}}"</label>

@@ -48,7 +48,7 @@ func TestOwnerEditsPRCreate(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("wait: %d %s", code, out)
 	}
-	for _, want := range []string{"The owner edited this request", "title:\n  @@ -1 +1 @@\n  -Add feature\n  +Add the feature\n", "draft: true, not false\n",
+	for _, want := range []string{"Edited by the owner before approval", "title:\n  @@ -1 +1 @@\n  -Add feature\n  +Add the feature\n", "draft: true, not false\n",
 		"body:\n  @@ -1,3 +1,3 @@\n   line one\n  -line two\n  +line 2\n   line three\n"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("wait output lacks %q:\n%s", want, out)
@@ -62,7 +62,7 @@ func TestOwnerEditsPRCreate(t *testing.T) {
 		t.Fatalf("stored payload %q, edits %+v", *r.Payload.Title, r.Edits)
 	}
 	page = e.page(id)
-	if !strings.Contains(page, "Edited by the owner before approval") || !strings.Contains(page, "-Add feature") ||
+	if !strings.Contains(page, "Edited before approval") || !strings.Contains(page, "-Add feature") ||
 		strings.Contains(page, `name="edit_title"`) {
 		t.Fatal("decided page does not show the edits")
 	}
@@ -258,7 +258,7 @@ func TestRequestChangesToCommitMessages(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("wait: %d %s", code, out)
 	}
-	for _, want := range []string{"requests these changes", "message of commit " + c2 + ":\n", "  -add b\n  +Add b\n", "git rebase -i",
+	for _, want := range []string{"Requested changes", "message of commit " + c2 + ":\n", "  -add b\n  +Add b\n", "git rebase -i",
 		fmt.Sprintf("--revises %d", id)} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("deny output lacks %q:\n%s", want, out)
@@ -267,7 +267,7 @@ func TestRequestChangesToCommitMessages(t *testing.T) {
 	if r := e.request(id); len(r.Edits) != 1 || r.Edits[0].Commit != c2 || r.Edits[0].Edited != "Add b\n\nbody text" {
 		t.Fatalf("stored edits %+v", r.Edits)
 	}
-	if page := e.page(id); !strings.Contains(page, "Changes requested by the owner") || strings.Contains(page, "request.js") {
+	if page := e.page(id); !strings.Contains(page, "Requested changes") || strings.Contains(page, "request.js") {
 		t.Fatal("denied page does not show the requested changes")
 	}
 
@@ -352,7 +352,7 @@ func TestRequestChangesToFiles(t *testing.T) {
 		!strings.Contains(out, fmt.Sprintf("gh-gate patch %d | git apply", id)) {
 		t.Fatalf("deny output: %d %s", code, out)
 	}
-	if page := e.page(id); !strings.Contains(page, "File changes, sent to the agent as a patch") {
+	if page := e.page(id); !strings.Contains(page, "File changes (sent as a patch)") {
 		t.Fatal("denied page lacks the patch")
 	}
 
@@ -537,7 +537,7 @@ func TestRequestedChangeChecks(t *testing.T) {
 	// and a stale approval is refused as such.
 	e.decide(rev, "deny", nil)
 	os.RemoveAll(e.srv.receiveDir(rev))
-	if page := e.page(rev); !strings.Contains(page, `class="req-unknown">not checked (the objects the revision pushed are no longer kept)`) {
+	if page := e.page(rev); !strings.Contains(page, `class="req-unknown">not checked (pushed objects for the revision are no longer kept)`) {
 		t.Fatal("check after cleanup not marked as unchecked")
 	}
 	if code := e.decide(rev, "approve", nil); code != http.StatusConflict {
@@ -598,7 +598,7 @@ func TestEditorsPastPreview(t *testing.T) {
 	z := commit(t, e.work, testName, testEmail, "z.txt", "z\n", "add z")
 	id := e.submit("push", testRepo, "HEAD:main")
 	page := e.page(id)
-	if !strings.Contains(page, "past the end of the preview") {
+	if !strings.Contains(page, "omitted from preview") {
 		t.Fatal("page lacks the editors past the preview")
 	}
 	for _, name := range []string{fileField("z.txt"), "edit_message_" + z} {
@@ -642,7 +642,7 @@ func TestRequestedMessagesMatchCommits(t *testing.T) {
 	if page := revise([3]string{"a.txt", "a2\n", "B"}, [3]string{"b.txt", "b\n", "A"}); made(page) != 2 {
 		t.Fatal("amended commit not matched by position")
 	}
-	if page := revise([3]string{"a.txt", "a2\n", "B"}); !strings.Contains(page, "not checked (no incoming commit of the revision has the same changes)") {
+	if page := revise([3]string{"a.txt", "a2\n", "B"}); !strings.Contains(page, "not checked (no incoming commit matches the original diff)") {
 		t.Fatal("unmatched commit not marked as unchecked")
 	}
 	// The commit at a position does not stand in when its changes are
@@ -733,7 +733,7 @@ func TestPRCreatePushLayout(t *testing.T) {
 	commit(t, e.work, testName, testEmail, "b.txt", "b\n", "Add b")
 	id := e.submit("pr", "create", testRepo, "--push", "--title", "Add a and b", "--body", "PR body text", "--draft")
 	page := e.page(id)
-	order := []string{"Create pull request", "PR body text", "Push the head branch", "Net diff", "Incoming commits (2)"}
+	order := []string{"Create pull request", "PR body text", "Push head branch", "Net diff", "Incoming commits (2)"}
 	for i := 1; i < len(order); i++ {
 		if a, b := strings.Index(page, order[i-1]), strings.Index(page, order[i]); a < 0 || b < 0 || a > b {
 			t.Fatalf("%q does not come before %q", order[i-1], order[i])

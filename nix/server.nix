@@ -25,8 +25,8 @@ in
       type = types.str;
       default = "127.0.0.1:8470";
       description = ''
-        Address and port of the approval UI. Agents must not be able to reach it.
-        Plain HTTP; put a TLS-terminating reverse proxy in front.
+        Address and port of the approval UI (plain HTTP). Place behind a
+        TLS-terminating reverse proxy and keep agents off this listener.
       '';
     };
 
@@ -39,11 +39,13 @@ in
     trustedProxies = mkOption {
       type = types.listOf types.str;
       default = [ ];
-      example = [ "127.0.0.1" "::1" ];
+      example = [
+        "127.0.0.1"
+        "::1"
+      ];
       description = ''
-        Addresses or CIDR prefixes whose X-Forwarded-For header is trusted for the
-        caller IP. Empty means the TCP peer address is always the caller. Set this
-        when the listeners sit behind a reverse proxy.
+        IPs or CIDR prefixes trusted for X-Forwarded-For. When empty, the TCP
+        peer address is always used. Set this behind a reverse proxy.
       '';
     };
 
@@ -60,31 +62,31 @@ in
     uiPasswordHashFile = mkOption {
       type = types.str;
       description = ''
-        File holding the argon2id hash of the UI password, as printed by
+        File holding the argon2id hash of the UI password, generated with
         `gh-gate-server hash-password`.
       '';
     };
 
     commitName = mkOption {
       type = types.str;
-      description = "Author and committer name that pushed commits must carry.";
+      description = "Required author and committer name for pushed commits.";
     };
 
     commitEmail = mkOption {
       type = types.str;
-      description = "Author and committer email that pushed commits must carry.";
+      description = "Required author and committer email for pushed commits.";
     };
 
     requestExpiry = mkOption {
       type = types.str;
       default = "24h";
-      description = "How long a request waits for a decision (Go duration).";
+      description = "How long a pending request stays open (Go duration).";
     };
 
     reservationExpiry = mkOption {
       type = types.str;
       default = "1h";
-      description = "How long a push reservation waits for its upload (Go duration).";
+      description = "How long a push reservation waits for upload (Go duration).";
     };
 
     maxPending = mkOption {
@@ -109,8 +111,8 @@ in
       type = types.str;
       default = "720h";
       description = ''
-        How long attachment files and staging repositories are kept after a request
-        reaches a final state (Go duration). Request metadata is kept forever.
+        Retention period for staging repos and attachments after completion
+        (Go duration). Request metadata is kept indefinitely.
       '';
     };
 
@@ -134,9 +136,9 @@ in
         type = types.bool;
         default = false;
         description = ''
-          Record each caller's tailnet node name, from tailscaled's LocalAPI WhoIs,
-          next to its IP. Works with Tailscale and headscale. Requesters are
-          identified by API key either way.
+          Record each caller's tailnet node name alongside its IP using
+          tailscaled's LocalAPI WhoIs (works with Tailscale and headscale).
+          Requesters still authenticate by API key.
         '';
       };
       socket = mkOption {
@@ -150,17 +152,17 @@ in
       apiUrl = mkOption {
         type = types.str;
         default = "https://api.github.com";
-        description = "GitHub REST API base URL. Change only for testing or GHES-like setups.";
+        description = "GitHub REST API base URL. Override only for testing or GHES.";
       };
       uploadsUrl = mkOption {
         type = types.str;
         default = "https://uploads.github.com";
-        description = "GitHub uploads base URL. Change only for testing or GHES-like setups.";
+        description = "GitHub uploads base URL. Override only for testing or GHES.";
       };
       gitUrl = mkOption {
         type = types.str;
         default = "https://github.com";
-        description = "Base URL of git repositories. Change only for testing or GHES-like setups.";
+        description = "GitHub git repository base URL. Override only for testing or GHES.";
       };
     };
   };

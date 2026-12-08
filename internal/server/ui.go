@@ -195,7 +195,7 @@ func (s *Server) UIHandler() http.Handler {
 		if exp := s.tokenExpiry.Load(); exp != 0 {
 			left := time.Unix(exp, 0).Sub(s.now())
 			if left < 14*24*time.Hour {
-				data["TokenWarning"] = fmt.Sprintf("The GitHub token expires %s (in %d days).", time.Unix(exp, 0).Local().Format("2006-01-02 15:04"), int(left.Hours()/24))
+				data["TokenWarning"] = fmt.Sprintf("GitHub token expires %s (in %d days).", time.Unix(exp, 0).Local().Format("2006-01-02 15:04"), int(left.Hours()/24))
 			}
 		}
 		var buf bytes.Buffer
@@ -223,7 +223,7 @@ func (s *Server) UIHandler() http.Handler {
 				if err := r.ParseForm(); err != nil {
 					var tooLarge *http.MaxBytesError
 					if errors.As(err, &tooLarge) {
-						http.Error(w, "the form is too large", http.StatusRequestEntityTooLarge)
+						http.Error(w, "form submission is too large", http.StatusRequestEntityTooLarge)
 					} else {
 						http.Error(w, "invalid form", http.StatusBadRequest)
 					}
@@ -286,7 +286,7 @@ func (s *Server) UIHandler() http.Handler {
 		}
 		if !s.loginLimit.allow("*global*", s.now()) || !s.loginLimit.allow(ip.String(), s.now()) {
 			w.WriteHeader(http.StatusTooManyRequests)
-			render(w, r, "login", nil, map[string]any{"Error": "Too many login attempts; wait a minute."})
+			render(w, r, "login", nil, map[string]any{"Error": "Too many login attempts. Try again in a minute."})
 			return
 		}
 		user, pass := r.PostFormValue("username"), r.PostFormValue("password")
@@ -332,7 +332,7 @@ func (s *Server) UIHandler() http.Handler {
 			return err
 		}
 		req := data["R"].(*request)
-		data["Title"] = fmt.Sprintf("#%d %s · %s", req.ID, req.Kind, req.Repo)
+		data["Title"] = fmt.Sprintf("#%d %s in %s", req.ID, req.Kind, req.Repo)
 		if req.State == api.StatePending {
 			data["Nav"] = "pending"
 		} else {
@@ -653,7 +653,7 @@ func requestTarget(r *request) string {
 			t += " -> " + *r.Payload.Base
 		}
 		if r.Payload.Ref != "" {
-			t += ", pushes the head"
+			t += ", pushes head"
 		}
 		return t
 	case api.KindPREdit, api.KindPRDraft, api.KindPRMerge:

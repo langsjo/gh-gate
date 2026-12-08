@@ -14,7 +14,7 @@ import (
 	"github.com/langsjo/gh-gate/internal/api"
 )
 
-var errClaimLost = errors.New("the request is no longer pending, has expired, or changed since it was shown")
+var errClaimLost = errors.New("request is no longer pending, expired, or changed since the page loaded")
 
 // claimTx moves a request from pending to executing inside tx. The transition
 // is conditional on the state, the expiry and the content hash, so each
@@ -49,7 +49,7 @@ func (s *Server) approve(ctx context.Context, id int64, hash string, terms *api.
 		if ok, err := keyActive(ctx, tx, r.RequesterID); err != nil {
 			return 0, err
 		} else if !ok {
-			return 0, errf(400, "the request's API key is revoked or predates API keys; approve without a grant")
+			return 0, errf(400, "requester's API key is revoked or predates API keys; approve without a grant")
 		}
 		if grantID, err = s.insertGrant(ctx, tx, terms, r.RequesterID, r.RequesterLabel, fmt.Sprintf("approval of request #%d", id)); err != nil {
 			return 0, err
@@ -176,7 +176,7 @@ func outcome(err error) (string, Result) {
 	if errors.As(err, &ae) && ae.Status < 500 {
 		return api.StateFailed, Result{Error: ae.Error()}
 	}
-	return api.StateUnknown, Result{Error: fmt.Sprintf("%v; the call may have reached GitHub, check before resubmitting", err)}
+	return api.StateUnknown, Result{Error: fmt.Sprintf("%v (the call may have reached GitHub; check before resubmitting)", err)}
 }
 
 func failed(format string, a ...any) (string, Result) {
@@ -211,7 +211,7 @@ func (s *Server) run(ctx context.Context, r *request) (string, Result) {
 	if body != nil && len(r.Attachments) > 0 {
 		b, err := s.uploadAttachments(ctx, r, *body)
 		if err != nil {
-			return failed("attachment upload failed, nothing was posted: %v", err)
+			return failed("attachment upload failed (nothing posted): %v", err)
 		}
 		body = &b
 	}
@@ -287,7 +287,7 @@ func (s *Server) run(ctx context.Context, r *request) (string, Result) {
 		notes = append(notes, pushed.Note)
 	}
 	if r.Kind == api.KindPRCreate && r.Pinned.HeadSHA != "" && out.Head.SHA != r.Pinned.HeadSHA {
-		notes = append(notes, fmt.Sprintf("the PR head is %s, not %s as shown at request time", out.Head.SHA, r.Pinned.HeadSHA))
+		notes = append(notes, fmt.Sprintf("PR head is %s (was %s when requested)", out.Head.SHA, r.Pinned.HeadSHA))
 	}
 	res.Note = strings.Join(notes, "; ")
 	return api.StateDone, res
@@ -331,7 +331,7 @@ func (s *Server) runMerge(ctx context.Context, r *request, p api.Payload) (strin
 	}
 	// Only retargeting is refused; new commits on the base branch are not.
 	if pr.Base.Ref != r.Pinned.BaseRef {
-		return failed("the PR was retargeted from %s to %s since the request; nothing was merged", r.Pinned.BaseRef, pr.Base.Ref)
+		return failed("PR was retargeted from %s to %s; merge aborted", r.Pinned.BaseRef, pr.Base.Ref)
 	}
 	in := map[string]any{"merge_method": r.Payload.Method, "sha": r.Pinned.HeadSHA}
 	if p.CommitTitle != "" {
@@ -355,7 +355,7 @@ func (s *Server) runPush(ctx context.Context, r *request) (string, Result) {
 		return failed("re-resolve %s before pushing: %v", r.Repo, err)
 	}
 	if repo.ID != r.RepoID {
-		return failed("%s now resolves to repository id %d, not %d as requested; nothing was pushed", r.Repo, repo.ID, r.RepoID)
+		return failed("%s now resolves to repository ID %d instead of %d; push aborted", r.Repo, repo.ID, r.RepoID)
 	}
 	dir := s.receiveDir(r.ID)
 	if r.Pinned.Delete {
@@ -373,7 +373,7 @@ func (s *Server) runPush(ctx context.Context, r *request) (string, Result) {
 	}
 	switch pushState(pr) {
 	case api.StateNoop:
-		return api.StateNoop, Result{SHA: r.Pinned.New, Note: "destination already at this commit; nothing was pushed"}
+		return api.StateNoop, Result{SHA: r.Pinned.New, Note: "destination is already at this commit"}
 	case api.StateDone:
 		if r.Pinned.Delete {
 			return api.StateDone, Result{Note: "deleted " + r.Payload.Ref}

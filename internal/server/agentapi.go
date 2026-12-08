@@ -548,7 +548,7 @@ func checkPlaceholders(body *string, n int) error {
 		for _, m := range rePlaceholder.FindAllStringSubmatch(*body, -1) {
 			i, err := strconv.Atoi(m[1])
 			if err != nil || i >= n {
-				return errf(400, "body references attachment %s, which was not sent", m[0])
+				return errf(400, "body references unknown attachment %s", m[0])
 			}
 			seen[i] = true
 		}
@@ -804,7 +804,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	} else if !active {
-		s.writeErr(w, errf(401, "the API key is not valid or was revoked"))
+		s.writeErr(w, errf(401, "invalid or revoked API key"))
 		return
 	}
 	v, err := s.view(r.Context(), req.ID)

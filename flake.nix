@@ -1,5 +1,5 @@
 {
-  description = "gh-gate: GitHub actions on the owner's account, approved per request";
+  description = "gh-gate: approval gate for AI agents acting on your GitHub account";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 

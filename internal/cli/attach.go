@@ -48,7 +48,7 @@ func loadAttachments(args []string) ([]localFile, error) {
 			return nil, err
 		}
 		if !fi.Mode().IsRegular() || fi.Size() == 0 {
-			return nil, fmt.Errorf("%s: not a non-empty regular file", path)
+			return nil, fmt.Errorf("%s: must be a non-empty regular file", path)
 		}
 		ext := strings.ToLower(filepath.Ext(path))
 		if !imageExt[ext] && !videoExt[ext] {

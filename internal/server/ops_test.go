@@ -205,7 +205,7 @@ func TestRepositoryReassigned(t *testing.T) {
 	e.fake.Reassign(testRepo)
 	e.approve(id)
 	code, out := e.wait(id)
-	if code != api.ExitFailed || !strings.Contains(out, "now resolves to repository id") {
+	if code != api.ExitFailed || !strings.Contains(out, "now resolves to repository ID") {
 		t.Fatalf("wait: %d %s", code, out)
 	}
 	if e.remoteTip("refs/heads/main") != before {
@@ -281,7 +281,7 @@ func TestAttachments(t *testing.T) {
 	id = e.submit("comment", testRepo, "1", "--body", "pics", "--attach", shot, "--attach", extra)
 	e.approve(id)
 	code, out := e.wait(id)
-	if code != api.ExitFailed || !strings.Contains(out, "nothing was posted") {
+	if code != api.ExitFailed || !strings.Contains(out, "nothing posted") {
 		t.Fatalf("upload failure: %d %s", code, out)
 	}
 	if _, _, comments, _ := e.fake.IssueState(testRepo, 1); len(comments) != 0 {
@@ -334,12 +334,12 @@ func TestPreviewFlagsHiddenMarkup(t *testing.T) {
 	} {
 		id := e.submit("issue", "create", testRepo, "--title", "t", "--body", body)
 		page := e.page(id)
-		if !strings.Contains(page, "which the preview may not show") || !strings.Contains(page, "<details open><summary>Raw Markdown") {
+		if !strings.Contains(page, "that are hidden here") || !strings.Contains(page, "<details open><summary>Raw Markdown") {
 			t.Errorf("%q: hidden markup not flagged", body)
 		}
 	}
 	id := e.submit("issue", "create", testRepo, "--title", "t", "--body", "Plain **text** with [a link](https://example.com).")
-	if strings.Contains(e.page(id), "which the preview may not show") {
+	if strings.Contains(e.page(id), "that are hidden here") {
 		t.Error("plain Markdown flagged")
 	}
 }

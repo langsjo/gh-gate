@@ -2,7 +2,7 @@
 <div class="page-head">
 <div>
 <h1>Grants</h1>
-<p class="page-subtitle">A grant approves matching requests from one requester without asking. Bindings to thread, project or model use agent-written values; they only guard against accidental matches.</p>
+<p class="page-subtitle">Pre-approve matching requests from an API key. Thread, project, and model bindings use agent-written fields and only guard against accidental matches.</p>
 </div>
 </div>
 
@@ -54,11 +54,11 @@
 <div class="field">
 <label for="grant-kind">Kind</label>
 <select id="grant-kind" name="kind">
-<option value="push">push to one branch</option>
-<option value="comment">comments on one PR or issue</option>
-<option value="edit">title/body edits of one PR or issue</option>
-<option value="pr-create">creating PRs in a repository</option>
-<option value="issue-create">creating issues in a repository</option>
+<option value="push">Push to a branch</option>
+<option value="comment">Comment on a PR or issue</option>
+<option value="edit">Edit title or body of a PR or issue</option>
+<option value="pr-create">Create pull requests</option>
+<option value="issue-create">Create issues</option>
 </select>
 </div>
 
@@ -69,14 +69,14 @@
 
 <div class="field">
 <label for="grant-target">Target</label>
-<input id="grant-target" name="target" placeholder="branch for push, number for comment/edit" class="mono">
+<input id="grant-target" name="target" placeholder="branch name or PR/issue #" class="mono">
 </div>
 
 <div class="field">
 <span class="field-label">Push opt-ins</span>
 <div class="check-group">
-<label class="check-item"><input type="checkbox" name="allow_force"> force pushes</label>
-<label class="check-item"><input type="checkbox" name="allow_delete"> deletion</label>
+<label class="check-item"><input type="checkbox" name="allow_force"> Force pushes</label>
+<label class="check-item"><input type="checkbox" name="allow_delete"> Branch deletion</label>
 <label class="check-item"><input type="checkbox" name="allow_workflows"> .github/workflows/ changes</label>
 </div>
 </div>
@@ -93,15 +93,15 @@
 <span class="bindings-inset-label">Optional bindings (agent-written, untrusted)</span>
 <div class="form-grid-3">
 <div class="field">
-<label for="bind-thread">thread</label>
+<label for="bind-thread">Thread</label>
 <input id="bind-thread" name="thread" placeholder="optional">
 </div>
 <div class="field">
-<label for="bind-project">project</label>
+<label for="bind-project">Project</label>
 <input id="bind-project" name="project" placeholder="optional">
 </div>
 <div class="field">
-<label for="bind-model">model</label>
+<label for="bind-model">Model</label>
 <input id="bind-model" name="model" placeholder="optional">
 </div>
 </div>

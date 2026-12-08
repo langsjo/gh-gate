@@ -34,7 +34,7 @@ func TestDenyAndRevise(t *testing.T) {
 	}
 	rev := e.submit("issue", "create", testRepo, "--title", "Bug", "--body", "second text", "--revises", fmt.Sprint(id))
 	page := e.page(rev)
-	for _, want := range []string{fmt.Sprintf("Revision of <a href=\"/requests/%d\">#%d</a>", id, id), "Deny reason: say more", "-first text", "+second text"} {
+	for _, want := range []string{fmt.Sprintf("Revision of <a href=\"/requests/%d\">#%d</a>", id, id), "Denial reason: say more", "-first text", "+second text"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("revision page lacks %q", want)
 		}
@@ -325,7 +325,7 @@ func TestDecidedRequestPage(t *testing.T) {
 		t.Fatalf("deny: %d", code)
 	}
 	page := e.page(denied)
-	for _, want := range []string{"Denied by the owner at", "disabled>too vague</textarea>", `deny-card chosen`, `approve-card not-chosen`} {
+	for _, want := range []string{"Denied at", "disabled>too vague</textarea>", `deny-card chosen`, `approve-card not-chosen`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("denied page lacks %q", want)
 		}
