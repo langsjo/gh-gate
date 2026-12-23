@@ -227,7 +227,7 @@ func TestUISecurity(t *testing.T) {
 		}
 	}
 	raw := resp.Header.Get("Set-Cookie")
-	if ck == nil || !ck.HttpOnly || !ck.Secure || ck.SameSite != http.SameSiteStrictMode || ck.Domain != "" || ck.MaxAge != 30*24*3600 || strings.Contains(strings.ToLower(raw), "domain=") {
+	if ck == nil || !ck.HttpOnly || !ck.Secure || ck.SameSite != http.SameSiteLaxMode || ck.Domain != "" || ck.MaxAge != 30*24*3600 || strings.Contains(strings.ToLower(raw), "domain=") {
 		t.Fatalf("cookie %s", raw)
 	}
 	e.cookie = ck.Value
