@@ -1,0 +1,146 @@
+name: Update dependencies
+
+on:
+  schedule:
+    # Weekly on Saturdays at 06:00 UTC.
+    - cron: "0 6 * * 6"
+  workflow_dispatch:
+
+concurrency:
+  group: update-deps
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Update flake inputs
+        run: |
+          set -euo pipefail
+          nix flake update 2>&1 | tee "$RUNNER_TEMP/flake-update.log"
+
+      - name: Update Go dependencies
+        run: |
+          set -euo pipefail
+          nix develop -c sh -ec 'go get -u ./... && go mod tidy'
+
+      - name: Recompute Nix vendorHash
+        id: update
+        run: |
+          set -euo pipefail
+
+          if git diff --quiet -- flake.lock go.mod go.sum; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          pkg="nix/package.nix"
+          sed -E -i 's|^([[:space:]]*vendorHash = )"sha256-[^"]+";|\1lib.fakeHash;|' "$pkg"
+          if ! grep -q 'vendorHash = lib\.fakeHash;' "$pkg"; then
+            echo "Failed to substitute vendorHash in $pkg" >&2
+            exit 1
+          fi
+
+          set +e
+          out=$(nix build --no-link .#gh-gate.goModules 2>&1)
+          status=$?
+          set -e
+
+          if [ "$status" -eq 0 ]; then
+            echo "nix build unexpectedly succeeded with lib.fakeHash" >&2
+            printf '%s\n' "$out" >&2
+            exit 1
+          fi
+
+          hash=$(printf '%s\n' "$out" | sed -nE 's/^[[:space:]]*got:[[:space:]]*(sha256-[A-Za-z0-9+/=]+)[[:space:]]*$/\1/p' | head -n1)
+          if [ -z "$hash" ]; then
+            echo "Could not extract vendorHash from nix build output:" >&2
+            printf '%s\n' "$out" >&2
+            exit 1
+          fi
+
+          sed -E -i "s|^([[:space:]]*vendorHash = )lib\.fakeHash;|\1\"$hash\";|" "$pkg"
+
+          if git diff --quiet -- flake.lock go.mod go.sum "$pkg"; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check Nix formatting
+        if: steps.update.outputs.changed == 'true'
+        run: git ls-files '*.nix' | xargs nix fmt -- --check
+
+      - name: Run flake checks
+        if: steps.update.outputs.changed == 'true'
+        run: nix flake check --print-build-logs
+
+      - name: Build PR description
+        run: |
+          set -euo pipefail
+          body="$RUNNER_TEMP/pr-body.md"
+          if [ "${{ steps.update.outputs.changed }}" != "true" ]; then
+            : > "$body"
+            exit 0
+          fi
+          {
+            echo "Automated dependency update."
+            echo
+            if ! git diff --quiet -- flake.lock; then
+              echo "### Flake inputs"
+              echo '```text'
+              cat "$RUNNER_TEMP/flake-update.log"
+              echo '```'
+              echo
+            fi
+            if ! git diff --quiet -- go.mod; then
+              echo "### \`go.mod\`"
+              echo '```diff'
+              git diff -- go.mod
+              echo '```'
+              echo
+            fi
+            if ! git diff --quiet -- nix/package.nix; then
+              echo "Updated \`vendorHash\` in \`nix/package.nix\`."
+              echo
+            fi
+            echo "Verified with \`nix flake check\` in [the workflow run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})."
+          } > "$body"
+
+      - name: Create and merge pull request
+        if: steps.update.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B chore/update-deps
+          git add flake.lock go.mod go.sum nix/package.nix
+          git commit -m "chore: update flake and Go dependencies"
+          git push --force origin HEAD:refs/heads/chore/update-deps
+
+          pr=$(gh pr list --head chore/update-deps --state open --json number --jq '.[0].number // empty')
+          if [ -z "$pr" ]; then
+            pr=$(gh pr create \
+              --base main \
+              --head chore/update-deps \
+              --title "chore: update dependencies" \
+              --body-file "$RUNNER_TEMP/pr-body.md")
+          else
+            gh pr edit "$pr" \
+              --title "chore: update dependencies" \
+              --body-file "$RUNNER_TEMP/pr-body.md"
+          fi
+
+          gh pr merge "$pr" --squash --delete-branch
