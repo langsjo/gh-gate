@@ -1,30 +1,38 @@
-// Hides grant form fields that do not apply to the selected action.
+// Shows and hides grant builder scope fields based on the checked permissions.
 "use strict";
 (() => {
-  const kind = document.querySelector("[data-grant-kind]");
-  if (!kind) return;
-  const targetField = document.querySelector("[data-grant-target]");
-  const targetLabel = document.querySelector("[data-grant-target-label]");
-  const targetInput = targetField && targetField.querySelector("input");
-  const pushField = document.querySelector("[data-grant-push]");
+  const numbered = new Set(["pr-edit", "pr-draft", "pr-merge", "issue-edit", "comment"]);
+  for (const root of document.querySelectorAll("[data-grant-builder]")) {
+    const boxes = [...root.querySelectorAll('input[type="checkbox"][data-action]')];
+    if (boxes.length === 0) continue;
+    const pushSub = root.querySelector("[data-grant-push]");
+    const numSub = root.querySelector("[data-grant-numbered]");
+    const prEditSub = root.querySelector("[data-grant-pr-edit]");
+    const submit = root.querySelector("[data-grant-submit]");
 
-  function sync() {
-    const v = kind.value;
-    const isPush = v === "push";
-    const isNumber = v === "comment" || v === "edit";
-    if (pushField) pushField.hidden = !isPush;
-    if (targetField) targetField.hidden = !isPush && !isNumber;
-    if (targetLabel && targetInput) {
-      if (isPush) {
-        targetLabel.textContent = "Branch";
-        targetInput.placeholder = "branch name";
-      } else if (isNumber) {
-        targetLabel.textContent = "PR or issue number";
-        targetInput.placeholder = "#123";
+    function sync() {
+      let any = false;
+      let hasPush = false;
+      let hasNumbered = false;
+      let hasPREdit = false;
+      for (const b of boxes) {
+        if (!b.checked) continue;
+        any = true;
+        const a = b.dataset.action;
+        if (a === "push") hasPush = true;
+        if (numbered.has(a)) hasNumbered = true;
+        if (a === "pr-edit") hasPREdit = true;
+      }
+      if (pushSub) pushSub.hidden = !hasPush;
+      if (numSub) numSub.hidden = !hasNumbered;
+      if (prEditSub) prEditSub.hidden = !hasPREdit;
+      if (submit) {
+        submit.dataset.noActions = any ? "" : "1";
+        submit.disabled = !any || submit.dataset.editBlocked === "1";
       }
     }
-  }
 
-  kind.addEventListener("change", sync);
-  sync();
+    for (const b of boxes) b.addEventListener("change", sync);
+    sync();
+  }
 })();

@@ -561,25 +561,67 @@ func checkPlaceholders(body *string, n int) error {
 	return nil
 }
 
-func validateTerms(g *api.GrantTerms) error {
-	switch g.Kind {
-	case api.GrantPush:
-		if !strings.HasPrefix(g.Ref, "refs/heads/") || !validRef(g.Ref) || g.Number != 0 {
-			return errf(400, "push grants cover one branch (refs/heads/...)")
+func validGrantAction(a string) bool {
+	for _, known := range api.GrantActions {
+		if a == known {
+			return true
 		}
-	case api.GrantComment, api.GrantEdit:
-		if g.Number <= 0 || g.Ref != "" {
-			return errf(400, "%s grants cover one PR or issue number", g.Kind)
-		}
-	case api.GrantPRCreate, api.GrantIssueCreate:
-		if g.Number != 0 || g.Ref != "" {
-			return errf(400, "%s grants cover a repository", g.Kind)
-		}
-	default:
-		return errf(400, "unknown grant kind %q", g.Kind)
 	}
-	if g.Kind != api.GrantPush && (g.AllowForce || g.AllowDelete || g.AllowWorkflows) {
-		return errf(400, "force, delete and workflow opt-ins apply to push grants only")
+	return false
+}
+
+func validateTerms(g *api.GrantTerms) error {
+	if len(g.Actions) > 0 {
+		for _, a := range g.Actions {
+			if !validGrantAction(a) {
+				return errf(400, "unknown grant action %q", a)
+			}
+		}
+		g.Actions = g.EffectiveActions()
+		if g.HasPush() {
+			if g.Ref != "" && (!strings.HasPrefix(g.Ref, "refs/heads/") || !validRef(g.Ref)) {
+				return errf(400, "branch must be a valid branch name (refs/heads/...)")
+			}
+		} else {
+			if g.Ref != "" {
+				return errf(400, "branch filter applies only when push is included")
+			}
+			if g.AllowForce || g.AllowDelete || g.AllowWorkflows || g.AllowTags {
+				return errf(400, "force, delete, workflow and tag opt-ins apply only when push is included")
+			}
+		}
+		if g.Number < 0 {
+			return errf(400, "PR/issue number must be positive")
+		}
+		if !g.HasNumbered() && g.Number != 0 {
+			return errf(400, "PR/issue number applies only to numbered actions")
+		}
+		if !g.HasAction(api.KindPREdit) && g.AllowBaseState {
+			return errf(400, "base/state opt-in applies only when pr-edit is included")
+		}
+	} else {
+		switch g.Kind {
+		case api.GrantPush:
+			if !strings.HasPrefix(g.Ref, "refs/heads/") || !validRef(g.Ref) || g.Number != 0 {
+				return errf(400, "push grants cover one branch (refs/heads/...)")
+			}
+		case api.GrantComment, api.GrantEdit:
+			if g.Number <= 0 || g.Ref != "" {
+				return errf(400, "%s grants cover one PR or issue number", g.Kind)
+			}
+		case api.GrantPRCreate, api.GrantIssueCreate:
+			if g.Number != 0 || g.Ref != "" {
+				return errf(400, "%s grants cover a repository", g.Kind)
+			}
+		default:
+			return errf(400, "select at least one grant action")
+		}
+		if g.Kind != api.GrantPush && (g.AllowForce || g.AllowDelete || g.AllowWorkflows || g.AllowTags) {
+			return errf(400, "force, delete, workflow and tag opt-ins apply to push grants only")
+		}
+		if g.Kind != api.GrantEdit && g.AllowBaseState {
+			return errf(400, "base/state opt-in applies to edit grants only")
+		}
 	}
 	if g.DurationSeconds <= 0 || g.DurationSeconds > maxGrantSeconds {
 		return errf(400, "grant duration must be positive and at most %s", time.Duration(maxGrantSeconds)*time.Second)

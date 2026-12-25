@@ -56,9 +56,9 @@ func TestPRCreatePushesHead(t *testing.T) {
 			t.Errorf("request page lacks %q", want)
 		}
 	}
-	// No single grant covers a push and a PR, so none is offered.
-	if strings.Contains(page, "Approve and allow similar") {
-		t.Error("similar grant offered")
+	// Grant builder pre-checks both push and pr-create for the head branch.
+	if !strings.Contains(page, `value="push" data-action="push" checked`) || !strings.Contains(page, `value="pr-create" data-action="pr-create" checked`) {
+		t.Error("grant builder did not pre-check push and pr-create")
 	}
 	if e.remoteTip("refs/heads/feature") != "" || e.pullCreated() {
 		t.Fatal("acted before approval")

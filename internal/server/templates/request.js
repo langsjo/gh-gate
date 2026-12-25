@@ -131,7 +131,10 @@
       bar.hidden = n === 0 && open === 0;
       count.textContent = n === 1 ? "1 field edited." : `${n} fields edited.`;
     }
-    for (const b of approveButtons) b.disabled = blocking > 0 || open > 0;
+    for (const b of approveButtons) {
+      b.dataset.editBlocked = blocking > 0 || open > 0 ? "1" : "";
+      b.disabled = b.dataset.editBlocked === "1" || b.dataset.noActions === "1";
+    }
     if (blockNote) blockNote.hidden = blocking === 0;
     if (editingNote) editingNote.hidden = open === 0;
     if (denyButton) {

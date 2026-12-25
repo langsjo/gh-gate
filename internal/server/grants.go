@@ -3,7 +3,10 @@ package server
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/langsjo/gh-gate/internal/api"
@@ -27,8 +30,8 @@ type querier interface {
 }
 
 func (s *Server) listGrantsTx(ctx context.Context, q querier, where string, args ...any) ([]*grant, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id, kind, requester_id, requester_label, repo, repo_id, ref, number,
-		allow_force, allow_delete, allow_workflows, thread, project, model, created_at, expires_at, revoked_at, source
+	rows, err := q.QueryContext(ctx, `SELECT id, kind, actions, requester_id, requester_label, repo, repo_id, ref, number,
+		allow_force, allow_delete, allow_workflows, allow_tags, allow_base_state, thread, project, model, created_at, expires_at, revoked_at, source
 		FROM grants WHERE `+where, args...)
 	if err != nil {
 		return nil, err
@@ -37,10 +40,17 @@ func (s *Server) listGrantsTx(ctx context.Context, q querier, where string, args
 	var out []*grant
 	for rows.Next() {
 		var g grant
+		var actionsJSON string
 		var created, expires, revoked int64
-		if err := rows.Scan(&g.ID, &g.Kind, &g.RequesterID, &g.RequesterLabel, &g.Repo, &g.RepoID, &g.Ref, &g.Number,
-			&g.AllowForce, &g.AllowDelete, &g.AllowWorkflows, &g.Thread, &g.Project, &g.Model, &created, &expires, &revoked, &g.Source); err != nil {
+		if err := rows.Scan(&g.ID, &g.Kind, &actionsJSON, &g.RequesterID, &g.RequesterLabel, &g.Repo, &g.RepoID, &g.Ref, &g.Number,
+			&g.AllowForce, &g.AllowDelete, &g.AllowWorkflows, &g.AllowTags, &g.AllowBaseState,
+			&g.Thread, &g.Project, &g.Model, &created, &expires, &revoked, &g.Source); err != nil {
 			return nil, err
+		}
+		if actionsJSON != "" {
+			if err := json.Unmarshal([]byte(actionsJSON), &g.Actions); err != nil {
+				return nil, err
+			}
 		}
 		g.CreatedAt, g.ExpiresAt = time.Unix(created, 0), time.Unix(expires, 0)
 		if revoked > 0 {
@@ -55,11 +65,16 @@ func (s *Server) insertGrant(ctx context.Context, x execer, t *api.GrantTerms, r
 	if err := validateTerms(t); err != nil {
 		return 0, err
 	}
+	actionsJSON := ""
+	if len(t.Actions) > 0 {
+		actionsJSON = mustJSON(t.EffectiveActions())
+	}
 	now := s.now()
-	res, err := x.ExecContext(ctx, `INSERT INTO grants (kind, requester_id, requester_label, repo, repo_id, ref, number,
-		allow_force, allow_delete, allow_workflows, thread, project, model, created_at, expires_at, source)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.Kind, requesterID, requesterLabel, t.Repo, t.RepoID, t.Ref, t.Number, t.AllowForce, t.AllowDelete, t.AllowWorkflows,
+	res, err := x.ExecContext(ctx, `INSERT INTO grants (kind, actions, requester_id, requester_label, repo, repo_id, ref, number,
+		allow_force, allow_delete, allow_workflows, allow_tags, allow_base_state, thread, project, model, created_at, expires_at, source)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.Kind, actionsJSON, requesterID, requesterLabel, t.Repo, t.RepoID, t.Ref, t.Number,
+		t.AllowForce, t.AllowDelete, t.AllowWorkflows, t.AllowTags, t.AllowBaseState,
 		t.Thread, t.Project, t.Model, now.Unix(), now.Add(time.Duration(t.DurationSeconds)*time.Second).Unix(), source)
 	if err != nil {
 		return 0, err
@@ -78,6 +93,25 @@ func grantApplies(g *grant, r *request) bool {
 	return (g.Thread == "" || g.Thread == r.Fields.Thread) && (g.Project == "" || g.Project == r.Fields.Project) && (g.Model == "" || g.Model == r.Fields.Model)
 }
 
+// pushCovered reports whether grant g covers the push of r.
+func pushCovered(g *grant, r *request) bool {
+	if !g.HasPush() {
+		return false
+	}
+	if r.Pinned.Tag {
+		if !g.AllowTags {
+			return false
+		}
+	} else if g.Ref != "" && r.Payload.Ref != g.Ref {
+		return false
+	}
+	return (!r.Pinned.Force || g.AllowForce) && (!r.Pinned.Delete || g.AllowDelete) && (!r.Pinned.Workflows || g.AllowWorkflows)
+}
+
+func numberCovered(g *grant, n int) bool {
+	return g.Number == 0 || g.Number == n
+}
+
 // grantCovers reports whether one grant covers every effect of a request.
 // The request's flags are the server-derived ones pinned for execution.
 func grantCovers(g *grant, r *request) bool {
@@ -85,42 +119,43 @@ func grantCovers(g *grant, r *request) bool {
 		return false
 	}
 	p := r.Payload
-	switch g.Kind {
-	case api.GrantPush:
-		return r.Kind == api.KindPush && pushCovered(g, r)
-	case api.GrantComment:
-		return r.Kind == api.KindComment && p.Number == g.Number
-	case api.GrantEdit:
-		switch r.Kind {
-		case api.KindPREdit:
-			return p.Number == g.Number && p.Base == nil && p.State == nil
-		case api.KindIssueEdit:
-			return p.Number == g.Number
+	switch r.Kind {
+	case api.KindPush:
+		return pushCovered(g, r)
+	case api.KindPRCreate:
+		if !g.HasAction(api.KindPRCreate) {
+			return false
 		}
-	case api.GrantPRCreate:
-		return r.Kind == api.KindPRCreate && p.Ref == ""
-	case api.GrantIssueCreate:
-		return r.Kind == api.KindIssueCreate
+		return p.Ref == "" || pushCovered(g, r)
+	case api.KindPREdit:
+		if !g.HasAction(api.KindPREdit) || !numberCovered(g, p.Number) {
+			return false
+		}
+		return (p.Base == nil && p.State == nil) || g.AllowBaseState
+	case api.KindPRDraft:
+		return g.HasAction(api.KindPRDraft) && numberCovered(g, p.Number)
+	case api.KindPRMerge:
+		return g.HasAction(api.KindPRMerge) && numberCovered(g, p.Number)
+	case api.KindIssueCreate:
+		return g.HasAction(api.KindIssueCreate)
+	case api.KindIssueEdit:
+		return g.HasAction(api.KindIssueEdit) && numberCovered(g, p.Number)
+	case api.KindComment:
+		return g.HasAction(api.KindComment) && numberCovered(g, p.Number)
 	}
 	return false
 }
 
-// pushCovered reports whether push grant g covers the push of r.
-func pushCovered(g *grant, r *request) bool {
-	return g.Kind == api.GrantPush && r.Payload.Ref == g.Ref && !r.Pinned.Tag &&
-		(!r.Pinned.Force || g.AllowForce) && (!r.Pinned.Delete || g.AllowDelete) && (!r.Pinned.Workflows || g.AllowWorkflows)
-}
-
 // grantsCover returns the grants that together cover every effect of r, or
-// nil. A PR creation that pushes its head needs a pr-create grant and a push
-// grant for the head branch; the pr-create grant comes first.
+// nil. A PR creation that pushes its head is covered by one grant authorizing
+// both, or by a pair of grants (pr-create first, push second).
 func grantsCover(grants []*grant, r *request) []*grant {
-	if r.Kind != api.KindPRCreate || r.Payload.Ref == "" {
-		for _, g := range grants {
-			if grantCovers(g, r) {
-				return []*grant{g}
-			}
+	for _, g := range grants {
+		if grantCovers(g, r) {
+			return []*grant{g}
 		}
+	}
+	if r.Kind != api.KindPRCreate || r.Payload.Ref == "" {
 		return nil
 	}
 	var create, push *grant
@@ -129,7 +164,7 @@ func grantsCover(grants []*grant, r *request) []*grant {
 			continue
 		}
 		switch {
-		case create == nil && g.Kind == api.GrantPRCreate:
+		case create == nil && g.HasAction(api.KindPRCreate):
 			create = g
 		case push == nil && pushCovered(g, r):
 			push = g
@@ -141,23 +176,47 @@ func grantsCover(grants []*grant, r *request) []*grant {
 	return []*grant{create, push}
 }
 
-// termsFor derives the grant that would cover requests like r, or nil when no
-// grant kind can.
+// termsFor derives default grant terms matching r for the request page's grant
+// builder, or nil for grant requests.
 func termsFor(r *request) *api.GrantTerms {
+	if r.Kind == api.KindGrant {
+		return nil
+	}
 	t := &api.GrantTerms{Repo: r.Repo, RepoID: r.RepoID}
 	p := r.Payload
-	switch {
-	case r.Kind == api.KindPush && !r.Pinned.Tag:
-		t.Kind, t.Ref = api.GrantPush, p.Ref
-		t.AllowForce, t.AllowDelete, t.AllowWorkflows = r.Pinned.Force, r.Pinned.Delete, r.Pinned.Workflows
-	case r.Kind == api.KindComment:
-		t.Kind, t.Number = api.GrantComment, p.Number
-	case r.Kind == api.KindPREdit && p.Base == nil && p.State == nil, r.Kind == api.KindIssueEdit:
-		t.Kind, t.Number = api.GrantEdit, p.Number
-	case r.Kind == api.KindPRCreate && p.Ref == "":
-		t.Kind = api.GrantPRCreate
-	case r.Kind == api.KindIssueCreate:
-		t.Kind = api.GrantIssueCreate
+	switch r.Kind {
+	case api.KindPush:
+		t.Actions = []string{api.KindPush}
+		if !r.Pinned.Tag {
+			t.Ref = p.Ref
+		}
+		t.AllowForce, t.AllowDelete, t.AllowWorkflows, t.AllowTags = r.Pinned.Force, r.Pinned.Delete, r.Pinned.Workflows, r.Pinned.Tag
+	case api.KindPRCreate:
+		if p.Ref != "" {
+			t.Actions = []string{api.KindPush, api.KindPRCreate}
+			t.Ref = p.Ref
+			t.AllowForce, t.AllowDelete, t.AllowWorkflows = r.Pinned.Force, r.Pinned.Delete, r.Pinned.Workflows
+		} else {
+			t.Actions = []string{api.KindPRCreate}
+		}
+	case api.KindPREdit:
+		t.Actions = []string{api.KindPREdit}
+		t.Number = p.Number
+		t.AllowBaseState = p.Base != nil || p.State != nil
+	case api.KindPRDraft:
+		t.Actions = []string{api.KindPRDraft}
+		t.Number = p.Number
+	case api.KindPRMerge:
+		t.Actions = []string{api.KindPRMerge}
+		t.Number = p.Number
+	case api.KindIssueCreate:
+		t.Actions = []string{api.KindIssueCreate}
+	case api.KindIssueEdit:
+		t.Actions = []string{api.KindIssueEdit}
+		t.Number = p.Number
+	case api.KindComment:
+		t.Actions = []string{api.KindComment}
+		t.Number = p.Number
 	default:
 		return nil
 	}
@@ -166,26 +225,81 @@ func termsFor(r *request) *api.GrantTerms {
 
 func describeTerms(t *api.GrantTerms) string {
 	var s string
-	switch t.Kind {
-	case api.GrantPush:
-		s = fmt.Sprintf("fast-forward pushes to %s in %s", t.Ref, t.Repo)
-		if t.AllowForce {
-			s += ", force pushes allowed"
+	if len(t.Actions) == 0 && t.Kind != "" {
+		switch t.Kind {
+		case api.GrantPush:
+			s = fmt.Sprintf("fast-forward pushes to %s in %s", t.Ref, t.Repo)
+			if t.AllowForce {
+				s += ", force pushes allowed"
+			}
+			if t.AllowDelete {
+				s += ", deletion allowed"
+			}
+			if t.AllowWorkflows {
+				s += ", .github/workflows/ changes allowed"
+			}
+		case api.GrantComment:
+			s = fmt.Sprintf("comments on %s#%d", t.Repo, t.Number)
+		case api.GrantEdit:
+			s = fmt.Sprintf("title/body edits of %s#%d", t.Repo, t.Number)
+		case api.GrantPRCreate:
+			s = fmt.Sprintf("creating PRs in %s", t.Repo)
+		case api.GrantIssueCreate:
+			s = fmt.Sprintf("creating issues in %s", t.Repo)
 		}
-		if t.AllowDelete {
-			s += ", deletion allowed"
+	} else {
+		var parts []string
+		for _, a := range t.EffectiveActions() {
+			switch a {
+			case api.KindPush:
+				var p string
+				if t.Ref != "" {
+					p = "pushes to " + t.Ref
+				} else {
+					p = "pushes to any branch"
+				}
+				var opts []string
+				if t.AllowForce {
+					opts = append(opts, "force")
+				}
+				if t.AllowDelete {
+					opts = append(opts, "delete")
+				}
+				if t.AllowWorkflows {
+					opts = append(opts, "workflows")
+				}
+				if t.AllowTags {
+					opts = append(opts, "tags")
+				}
+				if len(opts) > 0 {
+					p += " (" + strings.Join(opts, ", ") + ")"
+				}
+				parts = append(parts, p)
+			case api.KindPRCreate:
+				parts = append(parts, "create PRs")
+			case api.KindPREdit:
+				p := "edit PRs"
+				if t.AllowBaseState {
+					p += " (incl. base/state)"
+				}
+				parts = append(parts, p)
+			case api.KindPRDraft:
+				parts = append(parts, "draft/ready PRs")
+			case api.KindPRMerge:
+				parts = append(parts, "merge PRs")
+			case api.KindIssueCreate:
+				parts = append(parts, "create issues")
+			case api.KindIssueEdit:
+				parts = append(parts, "edit issues")
+			case api.KindComment:
+				parts = append(parts, "comment")
+			}
 		}
-		if t.AllowWorkflows {
-			s += ", .github/workflows/ changes allowed"
+		s = strings.Join(parts, ", ")
+		if t.Number > 0 && t.HasNumbered() {
+			s += fmt.Sprintf(" on #%d", t.Number)
 		}
-	case api.GrantComment:
-		s = fmt.Sprintf("comments on %s#%d", t.Repo, t.Number)
-	case api.GrantEdit:
-		s = fmt.Sprintf("title/body edits of %s#%d", t.Repo, t.Number)
-	case api.GrantPRCreate:
-		s = fmt.Sprintf("creating PRs in %s", t.Repo)
-	case api.GrantIssueCreate:
-		s = fmt.Sprintf("creating issues in %s", t.Repo)
+		s += " in " + t.Repo
 	}
 	for _, b := range [][2]string{{"thread", t.Thread}, {"project", t.Project}, {"model", t.Model}} {
 		if b[1] != "" {
@@ -201,10 +315,45 @@ func describeTerms(t *api.GrantTerms) string {
 // narrowTerms checks that effective terms are equal to or narrower than the
 // proposed ones and lists what the owner changed.
 func narrowTerms(proposed, effective *api.GrantTerms) ([]string, error) {
-	if proposed.Kind != effective.Kind || proposed.RepoID != effective.RepoID || proposed.Ref != effective.Ref || proposed.Number != effective.Number {
-		return nil, errf(400, "the grant's kind and target cannot be changed")
+	if proposed.RepoID != effective.RepoID {
+		return nil, errf(400, "the grant's repository cannot be changed")
+	}
+	propActions := proposed.EffectiveActions()
+	effActions := effective.EffectiveActions()
+	if len(effActions) == 0 {
+		return nil, errf(400, "select at least one action")
+	}
+	for _, a := range effActions {
+		if !slices.Contains(propActions, a) {
+			return nil, errf(400, "action %q cannot be added", a)
+		}
 	}
 	var changed []string
+	for _, a := range propActions {
+		if !slices.Contains(effActions, a) {
+			changed = append(changed, a+" removed")
+		}
+	}
+	if effective.HasPush() {
+		if proposed.Ref != "" && effective.Ref != proposed.Ref {
+			return nil, errf(400, "the branch cannot be changed")
+		}
+		if proposed.Ref == "" && effective.Ref != "" {
+			changed = append(changed, "branch narrowed to "+effective.Ref)
+		}
+	} else if effective.Ref != "" {
+		return nil, errf(400, "branch only applies when push is included")
+	}
+	if effective.HasNumbered() {
+		if proposed.Number > 0 && effective.Number != proposed.Number {
+			return nil, errf(400, "the PR/issue number cannot be changed")
+		}
+		if proposed.Number == 0 && effective.Number > 0 {
+			changed = append(changed, fmt.Sprintf("narrowed to #%d", effective.Number))
+		}
+	} else if effective.Number != 0 {
+		return nil, errf(400, "PR/issue number only applies to numbered actions")
+	}
 	if effective.DurationSeconds > proposed.DurationSeconds {
 		return nil, errf(400, "the duration can only be shortened")
 	}
@@ -214,7 +363,13 @@ func narrowTerms(proposed, effective *api.GrantTerms) ([]string, error) {
 	for _, o := range []struct {
 		name string
 		p, e bool
-	}{{"allow force", proposed.AllowForce, effective.AllowForce}, {"allow delete", proposed.AllowDelete, effective.AllowDelete}, {"allow workflows", proposed.AllowWorkflows, effective.AllowWorkflows}} {
+	}{
+		{"allow force", proposed.AllowForce, effective.AllowForce},
+		{"allow delete", proposed.AllowDelete, effective.AllowDelete},
+		{"allow workflows", proposed.AllowWorkflows, effective.AllowWorkflows},
+		{"allow tags", proposed.AllowTags, effective.AllowTags},
+		{"allow base/state", proposed.AllowBaseState, effective.AllowBaseState},
+	} {
 		if o.e && !o.p {
 			return nil, errf(400, "%s cannot be added", o.name)
 		}

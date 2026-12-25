@@ -332,24 +332,67 @@ element and places these parts around it. */}}
 {{if eq $r.Kind "grant"}}{{with $r.Payload.Grant}}{{$e := .}}{{if and $d $d.Grant}}{{$e = $d.Grant}}{{end}}
 <div class="decision-grid">
 {{if or $ro (not $.KeyInactive)}}
-<form{{if not $ro}} method="post" action="/requests/{{$r.ID}}/approve"{{end}} class="decision-card approve-card{{with $d}}{{if eq .Choice "approve" "auto"}} chosen{{else}} not-chosen{{end}}{{end}}">
+<form{{if not $ro}} method="post" action="/requests/{{$r.ID}}/approve"{{end}} class="decision-card approve-card{{with $d}}{{if eq .Choice "approve" "auto"}} chosen{{else}} not-chosen{{end}}{{end}}" data-grant-builder>
 {{if not $ro}}<input type="hidden" name="csrf" value="{{$.Session.CSRF}}">
-<input type="hidden" name="hash" value="{{$r.ContentHash}}">{{end}}
+<input type="hidden" name="hash" value="{{$r.ContentHash}}">
+<input type="hidden" name="grant_custom" value="1">{{end}}
 <h3>Approve grant</h3>
 <div class="field">
 <label for="grant-duration">Duration (max {{dur .DurationSeconds}})</label>
 <input id="grant-duration" name="duration" value="{{dur $e.DurationSeconds}}" class="mono input-short"{{if $ro}} disabled{{end}}>
 </div>
-{{if or .AllowForce .AllowDelete .AllowWorkflows}}
+<div class="grant-perms">
+<span class="field-label">Permissions</span>
+<div class="perm-group">
+{{if has_action . "push"}}<label class="check-item"><input type="checkbox" name="grant_action" value="push" data-action="push"{{if has_action $e "push"}} checked{{end}}{{if $ro}} disabled{{end}}> Push</label>{{end}}
+{{if has_action . "pr-create"}}<label class="check-item"><input type="checkbox" name="grant_action" value="pr-create" data-action="pr-create"{{if has_action $e "pr-create"}} checked{{end}}{{if $ro}} disabled{{end}}> Create PR</label>{{end}}
+{{if has_action . "pr-edit"}}<label class="check-item"><input type="checkbox" name="grant_action" value="pr-edit" data-action="pr-edit"{{if has_action $e "pr-edit"}} checked{{end}}{{if $ro}} disabled{{end}}> Edit PR</label>{{end}}
+{{if has_action . "pr-draft"}}<label class="check-item"><input type="checkbox" name="grant_action" value="pr-draft" data-action="pr-draft"{{if has_action $e "pr-draft"}} checked{{end}}{{if $ro}} disabled{{end}}> Draft / ready</label>{{end}}
+{{if has_action . "pr-merge"}}<label class="check-item"><input type="checkbox" name="grant_action" value="pr-merge" data-action="pr-merge"{{if has_action $e "pr-merge"}} checked{{end}}{{if $ro}} disabled{{end}}> Merge PR</label>{{end}}
+{{if has_action . "issue-create"}}<label class="check-item"><input type="checkbox" name="grant_action" value="issue-create" data-action="issue-create"{{if has_action $e "issue-create"}} checked{{end}}{{if $ro}} disabled{{end}}> Create issue</label>{{end}}
+{{if has_action . "issue-edit"}}<label class="check-item"><input type="checkbox" name="grant_action" value="issue-edit" data-action="issue-edit"{{if has_action $e "issue-edit"}} checked{{end}}{{if $ro}} disabled{{end}}> Edit issue</label>{{end}}
+{{if has_action . "comment"}}<label class="check-item"><input type="checkbox" name="grant_action" value="comment" data-action="comment"{{if has_action $e "comment"}} checked{{end}}{{if $ro}} disabled{{end}}> Comment</label>{{end}}
+</div>
+{{if and (has_action . "push") (or (eq .Ref "") .AllowForce .AllowDelete .AllowWorkflows .AllowTags)}}
+<div class="perm-sub" data-grant-push>
+{{if eq .Ref ""}}
+<div class="field field-branch">
+<label for="grant-branch">Branch</label>
+<input id="grant-branch" name="grant_branch" value="{{branch $e.Ref}}" placeholder="any branch" class="mono"{{if $ro}} disabled{{end}}>
+</div>
+{{end}}
+{{if or .AllowForce .AllowDelete .AllowWorkflows .AllowTags}}
 <div class="field">
-<span class="field-label">Push permissions</span>
+<span class="field-label">Push options</span>
 <div class="check-group">
-{{if .AllowForce}}<label class="check-item"><input type="checkbox" name="allow_force"{{if $e.AllowForce}} checked{{end}}{{if $ro}} disabled{{end}}> Force pushes</label>{{end}}
-{{if .AllowDelete}}<label class="check-item"><input type="checkbox" name="allow_delete"{{if $e.AllowDelete}} checked{{end}}{{if $ro}} disabled{{end}}> Branch deletion</label>{{end}}
-{{if .AllowWorkflows}}<label class="check-item"><input type="checkbox" name="allow_workflows"{{if $e.AllowWorkflows}} checked{{end}}{{if $ro}} disabled{{end}}> .github/workflows/ changes</label>{{end}}
+{{if .AllowForce}}<label class="check-item"><input type="checkbox" name="allow_force"{{if $e.AllowForce}} checked{{end}}{{if $ro}} disabled{{end}}> Force</label>{{end}}
+{{if .AllowDelete}}<label class="check-item"><input type="checkbox" name="allow_delete"{{if $e.AllowDelete}} checked{{end}}{{if $ro}} disabled{{end}}> Delete</label>{{end}}
+{{if .AllowWorkflows}}<label class="check-item"><input type="checkbox" name="allow_workflows"{{if $e.AllowWorkflows}} checked{{end}}{{if $ro}} disabled{{end}}> Workflows</label>{{end}}
+{{if .AllowTags}}<label class="check-item"><input type="checkbox" name="allow_tags"{{if $e.AllowTags}} checked{{end}}{{if $ro}} disabled{{end}}> Tags</label>{{end}}
 </div>
 </div>
 {{end}}
+</div>
+{{end}}
+{{if or (and .HasNumbered (eq .Number 0)) .AllowBaseState}}
+<div class="perm-sub" data-grant-numbered>
+{{if and .HasNumbered (eq .Number 0)}}
+<div class="field field-short">
+<label for="grant-number">PR / issue #</label>
+<input id="grant-number" name="grant_number" value="{{if $e.Number}}{{$e.Number}}{{end}}" placeholder="any" class="mono input-short"{{if $ro}} disabled{{end}}>
+</div>
+{{end}}
+{{if .AllowBaseState}}
+<div class="field" data-grant-pr-edit>
+<span class="field-label">PR edit options</span>
+<div class="check-group">
+<label class="check-item"><input type="checkbox" name="allow_base_state"{{if $e.AllowBaseState}} checked{{end}}{{if $ro}} disabled{{end}}> Base branch &amp; close / reopen</label>
+</div>
+</div>
+{{end}}
+</div>
+{{end}}
+</div>
 <div class="bindings-section">
 <span class="bindings-label" title="Agent-written fields (untrusted)">Bind to metadata</span>
 <div class="check-group">
@@ -358,7 +401,7 @@ element and places these parts around it. */}}
 <label class="check-item"><input type="checkbox" name="bind_model"{{if $e.Model}} checked{{end}}{{if $ro}} disabled{{end}}> model</label>
 </div>
 </div>
-{{if not $ro}}<div class="decision-actions"><button class="btn-approve">Approve grant</button></div>{{end}}
+{{if not $ro}}<div class="decision-actions"><button class="btn-approve" data-grant-submit>Approve grant</button></div>{{end}}
 </form>
 {{end}}
 
@@ -405,12 +448,58 @@ element and places these parts around it. */}}
 </div>
 
 {{with $.Similar}}{{$t := .}}{{$dur := "4h"}}{{if $ro}}{{$dur = ""}}{{end}}{{if and $d $d.Grant}}{{$t = $d.Grant}}{{$dur = dur $d.Duration}}{{end}}
-<div class="decision-card similar-card{{with $d}}{{if eq .Choice "similar"}} chosen{{else}} not-chosen{{end}}{{end}}">
-<h3>Approve and allow similar</h3>
-<p class="secondary">Grant terms: {{terms $t}}, from {{$r.RequesterLabel}}.</p>
+<div class="decision-card similar-card{{with $d}}{{if eq .Choice "similar"}} chosen{{else}} not-chosen{{end}}{{end}}" data-grant-builder>
+<h3>Approve and grant permissions</h3>
+{{if $ro}}<p class="secondary">{{terms $t}}, from {{$r.RequesterLabel}}.</p>{{else}}<input type="hidden" name="grant_custom" value="1" form="decide-form">{{end}}
+<div class="grant-scope-row">
 <div class="field">
+<label for="similar-repo">Repository</label>
+<input id="similar-repo" name="grant_repo" value="{{$t.Repo}}" placeholder="owner/name" class="mono"{{if $ro}} disabled{{else}} form="decide-form"{{end}}>
+</div>
+<div class="field field-short">
 <label for="similar-duration">Duration</label>
 <input id="similar-duration" name="duration" value="{{$dur}}" placeholder="30m, 4h, 7d" title="Duration such as 30m, 4h, or 7d" class="mono input-short"{{if $ro}} disabled{{else}} form="decide-form"{{end}}>
+</div>
+</div>
+<div class="grant-perms">
+<span class="field-label">Permissions</span>
+<div class="perm-group">
+<label class="check-item"><input type="checkbox" name="grant_action" value="push" data-action="push"{{if has_action $t "push"}} checked{{end}}{{if $ro}} disabled{{else}} form="decide-form"{{end}}> Push</label>
+<label class="check-item"><input type="checkbox" name="grant_action" value="pr-create" data-action="pr-create"{{if has_action $t "pr-create"}} checked{{end}}{{if $ro}} disabled{{else}} form="decide-form"{{end}}> Create PR</label>
+<label class="check-item"><input type="checkbox" name="grant_action" value="pr-edit" data-action="pr-edit"{{if has_action $t "pr-edit"}} checked{{end}}{{if $ro}} disabled{{else}} form="decide-form"{{end}}> Edit PR</label>
+<label class="check-item"><input type="checkbox" name="grant_action" value="pr-draft" data-action="pr-draft"{{if has_action $t "pr-draft"}} checked{{end}}{{if $ro}} disabled{{else}} form="decide-form"{{end}}> Draft / ready</label>
+<label class="check-item"><input type="checkbox" name="grant_action" value="pr-merge" data-action="pr-merge"{{if has_action $t "pr-merge"}} checked{{end}}{{if $ro}} disabled{{else}} form="decide-form"{{end}}> Merge PR</label>
+<label class="check-item"><input type="checkbox" name="grant_action" value="issue-create" data-action="issue-create"{{if has_action $t "issue-create"}} checked{{end}}{{if $ro}} disabled{{else}} form="decide-form"{{end}}> Create issue</label>
+<label class="check-item"><input type="checkbox" name="grant_action" value="issue-edit" data-action="issue-edit"{{if has_action $t "issue-edit"}} checked{{end}}{{if $ro}} disabled{{else}} form="decide-form"{{end}}> Edit issue</label>
+<label class="check-item"><input type="checkbox" name="grant_action" value="comment" data-action="comment"{{if has_action $t "comment"}} checked{{end}}{{if $ro}} disabled{{else}} form="decide-form"{{end}}> Comment</label>
+</div>
+<div class="perm-sub" data-grant-push{{if not (has_action $t "push")}} hidden{{end}}>
+<div class="field field-branch">
+<label for="similar-branch">Branch</label>
+<input id="similar-branch" name="grant_branch" value="{{branch $t.Ref}}" placeholder="any branch" class="mono"{{if $ro}} disabled{{else}} form="decide-form"{{end}}>
+</div>
+<div class="field">
+<span class="field-label">Push options</span>
+<div class="check-group">
+<label class="check-item"><input type="checkbox" name="allow_force"{{if $t.AllowForce}} checked{{end}}{{if $ro}} disabled{{else}} form="decide-form"{{end}}> Force</label>
+<label class="check-item"><input type="checkbox" name="allow_delete"{{if $t.AllowDelete}} checked{{end}}{{if $ro}} disabled{{else}} form="decide-form"{{end}}> Delete</label>
+<label class="check-item"><input type="checkbox" name="allow_workflows"{{if $t.AllowWorkflows}} checked{{end}}{{if $ro}} disabled{{else}} form="decide-form"{{end}}> Workflows</label>
+<label class="check-item"><input type="checkbox" name="allow_tags"{{if $t.AllowTags}} checked{{end}}{{if $ro}} disabled{{else}} form="decide-form"{{end}}> Tags</label>
+</div>
+</div>
+</div>
+<div class="perm-sub" data-grant-numbered{{if not $t.HasNumbered}} hidden{{end}}>
+<div class="field field-short">
+<label for="similar-number">PR / issue #</label>
+<input id="similar-number" name="grant_number" value="{{if $t.Number}}{{$t.Number}}{{end}}" placeholder="any" class="mono input-short"{{if $ro}} disabled{{else}} form="decide-form"{{end}}>
+</div>
+<div class="field" data-grant-pr-edit{{if not (has_action $t "pr-edit")}} hidden{{end}}>
+<span class="field-label">PR edit options</span>
+<div class="check-group">
+<label class="check-item"><input type="checkbox" name="allow_base_state"{{if $t.AllowBaseState}} checked{{end}}{{if $ro}} disabled{{else}} form="decide-form"{{end}}> Base branch &amp; close / reopen</label>
+</div>
+</div>
+</div>
 </div>
 <div class="bindings-section">
 <span class="bindings-label" title="Agent-written metadata (untrusted)">Optional bindings</span>
@@ -420,7 +509,7 @@ element and places these parts around it. */}}
 <label class="check-item"><input type="checkbox" name="bind_model"{{if $t.Model}} checked{{end}}{{if $ro}} disabled{{else}} form="decide-form"{{end}}> model "{{$r.Fields.Model}}"</label>
 </div>
 </div>
-{{if not $ro}}<div><button class="btn-accent-outline" form="decide-form" name="grant" value="on" data-approve>Approve and create grant</button></div>{{end}}
+{{if not $ro}}<div><button class="btn-accent-outline" form="decide-form" name="grant" value="on" data-approve data-grant-submit>Approve and create grant</button></div>{{end}}
 </div>
 {{end}}
 {{end}}
@@ -445,5 +534,5 @@ element and places these parts around it. */}}
 </table>
 </div>
 </div>
-{{if eq $r.State "pending"}}<script src="/assets/request.js" defer></script>{{end}}
+{{if eq $r.State "pending"}}<script src="/assets/request.js" defer></script><script src="/assets/grants.js" defer></script>{{end}}
 {{end}}

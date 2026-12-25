@@ -579,6 +579,57 @@ input[type="checkbox"] {
   grid-column: 1 / -1;
 }
 
+.grant-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.grant-scope-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px 16px;
+}
+
+.grant-scope-row > .field {
+  flex: 1 1 220px;
+}
+
+.grant-scope-row > .field-short {
+  flex: 0 0 auto;
+}
+
+.grant-perms {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.perm-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+
+.perm-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 18px;
+  padding: 10px 12px;
+  background: var(--surface-subtle);
+  border-radius: var(--radius);
+}
+
+.perm-sub > .field-branch {
+  flex: 0 1 240px;
+}
+
+.perm-sub > .field-short {
+  flex: 0 0 auto;
+}
+
 .inline-form {
   display: flex;
   flex-wrap: wrap;

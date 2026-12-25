@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS attachments (
 CREATE TABLE IF NOT EXISTS grants (
 	id INTEGER PRIMARY KEY,
 	kind TEXT NOT NULL,
+	actions TEXT NOT NULL DEFAULT '',
 	requester_id TEXT NOT NULL,
 	requester_label TEXT NOT NULL,
 	repo TEXT NOT NULL,
@@ -66,6 +67,8 @@ CREATE TABLE IF NOT EXISTS grants (
 	allow_force INTEGER NOT NULL,
 	allow_delete INTEGER NOT NULL,
 	allow_workflows INTEGER NOT NULL,
+	allow_tags INTEGER NOT NULL DEFAULT 0,
+	allow_base_state INTEGER NOT NULL DEFAULT 0,
 	thread TEXT NOT NULL,
 	project TEXT NOT NULL,
 	model TEXT NOT NULL,
@@ -123,6 +126,9 @@ func openDB(path string) (*sql.DB, error) {
 func addColumns(db *sql.DB) error {
 	for _, c := range []struct{ table, name, def string }{
 		{"requests", "edits", "TEXT NOT NULL DEFAULT '[]'"},
+		{"grants", "actions", "TEXT NOT NULL DEFAULT ''"},
+		{"grants", "allow_tags", "INTEGER NOT NULL DEFAULT 0"},
+		{"grants", "allow_base_state", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		var n int
 		if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.name).Scan(&n); err != nil {

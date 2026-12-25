@@ -62,14 +62,12 @@ Components:
   reservations, and grants belong to it.
 - Time-limited grants auto-approve matching requests from one API key on one
   repository ID, optionally restricted to a thread, project, or model. Create
-  grants from a request page ("Approve and allow similar"), on the Grants page,
-  or by approving an agent's `gh-gate grant` request (which you can narrow
-  before approving). Grants cover pushes to one branch, comments on one PR or
-  issue, title/body edits on one PR or issue, creating PRs, or creating issues.
-  Push grants cover fast-forwards without workflow changes unless force pushes,
-  deletions, or workflow changes are opted in. `pr create --push` runs under
-  grants only when both a PR-creation grant and a push grant for the head branch
-  match.
+  grants from any request page, on the Grants page, or by approving an agent's
+  `gh-gate grant` request (which you can narrow before approving). A grant can
+  combine any set of actions (pushes, creating/editing/drafting/merging PRs,
+  creating/editing issues, comments), optionally scoped to one branch or one
+  PR/issue number, with opt-ins for force pushes, deletions, `.github/workflows/`
+  changes, tags, and PR base/state changes.
 
 ## Installation
 
@@ -221,12 +219,16 @@ pr merge <owner/repo> <n> --method merge|squash|rebase [--commit-title T] [--com
 issue create <owner/repo> --title T [--body ...] [--attach ...]
 issue edit <owner/repo> <n> --body ... [--attach ...]
 comment <owner/repo> <n> --body ... [--attach ...]       # also: pr comment, issue comment
-grant <kind> <target> --for DURATION [--allow-force] [--allow-delete] [--allow-workflows]
+grant <kind> <target> --for DURATION [--allow-force] [--allow-delete] [--allow-workflows] [--allow-tags] [--allow-base-state]
+      [--bind-thread] [--bind-project] [--bind-model]
+grant <owner/repo> --allow ACTIONS --for DURATION [--branch B] [--number N]
+      [--allow-force] [--allow-delete] [--allow-workflows] [--allow-tags] [--allow-base-state]
       [--bind-thread] [--bind-project] [--bind-model]
 ```
 
-Grant targets: `push owner/repo:branch`, `comment owner/repo#N`,
-`edit owner/repo#N`, `pr-create owner/repo`, `issue-create owner/repo`.
+Grant actions: `push`, `pr-create`, `pr-edit`, `pr-draft`, `pr-merge`,
+`issue-create`, `issue-edit`, `comment` (or `all`). Single-kind targets accept
+`owner/repo[:branch]` for `push` and `owner/repo[#N]` for numbered actions.
 
 Other commands: `wait <id>`, `status <id>`, `patch <id>` (requested file
 changes from a denied push, for `git apply`), `cancel <id>`, `list` (your

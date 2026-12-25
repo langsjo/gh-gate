@@ -41,10 +41,15 @@ optional --revises ID, --wait):
   issue create <owner/repo> --title T [--body B | --body-file F] [--attach ...]
   issue edit <owner/repo> <n> --body B | --body-file F [--attach ...]
   comment <owner/repo> <n> --body B | --body-file F [--attach ...]   (also: pr comment, issue comment)
-  grant <kind> <target> --for DURATION [--allow-force] [--allow-delete] [--allow-workflows]
+  grant <kind> <target> --for DURATION [--allow-force] [--allow-delete] [--allow-workflows] [--allow-tags] [--allow-base-state]
         [--bind-thread] [--bind-project] [--bind-model]
-        kinds and targets: push owner/repo:branch, comment owner/repo#N, edit owner/repo#N,
-        pr-create owner/repo, issue-create owner/repo
+        kinds: push [owner/repo[:branch]], pr-create, pr-edit, pr-draft, pr-merge,
+        issue-create, issue-edit, comment, edit [owner/repo[#N]]
+  grant <owner/repo> --allow ACTIONS --for DURATION [--branch B] [--number N]
+        [--allow-force] [--allow-delete] [--allow-workflows] [--allow-tags] [--allow-base-state]
+        [--bind-thread] [--bind-project] [--bind-model]
+        ACTIONS: comma-separated list of push, pr-create, pr-edit, pr-draft, pr-merge,
+        issue-create, issue-edit, comment (or "all")
 
 Other commands:
   wait <id>      wait for the outcome
@@ -976,10 +981,16 @@ func (c *cli) grant(args []string) error {
 	fs := flag.NewFlagSet("grant", flag.ContinueOnError)
 	var cm common
 	cm.register(fs)
+	var allow multiFlag
+	fs.Var(&allow, "allow", "comma-separated actions to grant (or 'all')")
+	branchFlag := fs.String("branch", "", "push: restrict to one branch (empty for any branch)")
+	numFlag := fs.String("number", "", "numbered actions: restrict to one PR or issue number")
 	dur := fs.Duration("for", 0, "how long the grant lasts, e.g. 2h")
 	af := fs.Bool("allow-force", false, "push grants: also cover force pushes")
-	ad := fs.Bool("allow-delete", false, "push grants: also cover deleting the branch")
+	ad := fs.Bool("allow-delete", false, "push grants: also cover deleting branches/tags")
 	aw := fs.Bool("allow-workflows", false, "push grants: also cover .github/workflows/ changes")
+	at := fs.Bool("allow-tags", false, "push grants: also cover tag pushes")
+	ab := fs.Bool("allow-base-state", false, "pr-edit grants: also cover base branch and open/closed state")
 	bt := fs.Bool("bind-thread", false, "only match requests with this --thread")
 	bp := fs.Bool("bind-project", false, "only match requests with this --project")
 	bm := fs.Bool("bind-model", false, "only match requests with this --model")
@@ -987,16 +998,20 @@ func (c *cli) grant(args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(pos) != 2 {
-		return usageError("grant needs <kind> <target>")
-	}
 	if err := cm.check(); err != nil {
 		return err
 	}
 	if *dur <= 0 {
 		return usageError("--for is required")
 	}
-	t := &api.GrantTerms{Kind: pos[0], AllowForce: *af, AllowDelete: *ad, AllowWorkflows: *aw, DurationSeconds: int64(*dur / time.Second)}
+	t := &api.GrantTerms{
+		AllowForce:      *af,
+		AllowDelete:     *ad,
+		AllowWorkflows:  *aw,
+		AllowTags:       *at,
+		AllowBaseState:  *ab,
+		DurationSeconds: int64(*dur / time.Second),
+	}
 	if *bt {
 		t.Thread = cm.fields.Thread
 	}
@@ -1006,27 +1021,108 @@ func (c *cli) grant(args []string) error {
 	if *bm {
 		t.Model = cm.fields.Model
 	}
-	repo := pos[1]
-	switch t.Kind {
-	case api.GrantPush:
-		r, branch, ok := strings.Cut(pos[1], ":")
-		if !ok || branch == "" {
-			return usageError("push grant target is owner/repo:branch")
+	var repo string
+	if len(allow) > 0 {
+		if len(pos) != 1 {
+			return usageError("grant with --allow needs <owner/repo>")
 		}
-		repo, t.Ref = r, "refs/heads/"+strings.TrimPrefix(branch, "refs/heads/")
-	case api.GrantComment, api.GrantEdit:
-		r, num, ok := strings.Cut(pos[1], "#")
-		if !ok {
-			return usageError(t.Kind + " grant target is owner/repo#N")
+		repo = pos[0]
+		for _, raw := range allow {
+			for _, part := range strings.Split(raw, ",") {
+				a := strings.TrimSpace(part)
+				switch a {
+				case "":
+				case "all":
+					t.Actions = append(t.Actions, api.GrantActions...)
+				case api.GrantEdit:
+					t.Actions = append(t.Actions, api.KindPREdit, api.KindIssueEdit)
+				default:
+					t.Actions = append(t.Actions, a)
+				}
+			}
 		}
-		n, err := number(num)
-		if err != nil {
-			return err
+		if len(t.Actions) == 0 {
+			return usageError("--allow needs at least one action")
 		}
-		repo, t.Number = r, n
-	case api.GrantPRCreate, api.GrantIssueCreate:
-	default:
-		return usageError("unknown grant kind " + t.Kind)
+		if b := strings.TrimSpace(*branchFlag); b != "" {
+			t.Ref = "refs/heads/" + strings.TrimPrefix(b, "refs/heads/")
+		}
+		if raw := strings.TrimSpace(*numFlag); raw != "" {
+			n, err := number(raw)
+			if err != nil {
+				return err
+			}
+			t.Number = n
+		}
+	} else {
+		if len(pos) != 2 {
+			return usageError("grant needs <kind> <target>, or <owner/repo> --allow <actions>")
+		}
+		kind, target := pos[0], pos[1]
+		if b := strings.TrimSpace(*branchFlag); b != "" {
+			t.Ref = "refs/heads/" + strings.TrimPrefix(b, "refs/heads/")
+		}
+		if raw := strings.TrimSpace(*numFlag); raw != "" {
+			n, err := number(raw)
+			if err != nil {
+				return err
+			}
+			t.Number = n
+		}
+		repo = target
+		switch kind {
+		case api.GrantPush:
+			if r, branch, ok := strings.Cut(target, ":"); ok {
+				if branch == "" {
+					return usageError("push grant target is owner/repo or owner/repo:branch")
+				}
+				repo, t.Ref = r, "refs/heads/"+strings.TrimPrefix(branch, "refs/heads/")
+			}
+			if t.Ref != "" && !t.AllowTags {
+				t.Kind = api.GrantPush
+			} else {
+				t.Actions = []string{api.KindPush}
+			}
+		case api.GrantComment:
+			if r, num, ok := strings.Cut(target, "#"); ok {
+				n, err := number(num)
+				if err != nil {
+					return err
+				}
+				repo, t.Number = r, n
+			}
+			if t.Number > 0 {
+				t.Kind = api.GrantComment
+			} else {
+				t.Actions = []string{api.KindComment}
+			}
+		case api.GrantEdit:
+			if r, num, ok := strings.Cut(target, "#"); ok {
+				n, err := number(num)
+				if err != nil {
+					return err
+				}
+				repo, t.Number = r, n
+			}
+			if t.Number > 0 && !t.AllowBaseState {
+				t.Kind = api.GrantEdit
+			} else {
+				t.Actions = []string{api.KindPREdit, api.KindIssueEdit}
+			}
+		case api.KindPREdit, api.KindPRDraft, api.KindPRMerge, api.KindIssueEdit:
+			if r, num, ok := strings.Cut(target, "#"); ok {
+				n, err := number(num)
+				if err != nil {
+					return err
+				}
+				repo, t.Number = r, n
+			}
+			t.Actions = []string{kind}
+		case api.GrantPRCreate, api.GrantIssueCreate:
+			t.Kind = kind
+		default:
+			return usageError("unknown grant kind " + kind)
+		}
 	}
 	r, err := c.submit(&api.CreateRequest{Kind: api.KindGrant, Repo: repo, Fields: cm.fields, Revises: cm.revises,
 		Payload: api.Payload{Grant: t}}, nil)

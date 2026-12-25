@@ -120,7 +120,7 @@ func (s *Server) tryGrant(ctx context.Context, id int64) bool {
 	}
 	defer tx.Rollback()
 	r, err := s.getRequestTx(ctx, tx, id)
-	if err != nil || r.State != api.StatePending || r.Kind == api.KindGrant || r.Kind == api.KindPRMerge {
+	if err != nil || r.State != api.StatePending || r.Kind == api.KindGrant {
 		return false
 	}
 	// A key revoked after the request was authenticated, or a network

@@ -42,7 +42,7 @@ const (
 	ExitTransport = 69
 )
 
-// Grant kinds.
+// Grant kinds (legacy single-action values for GrantTerms.Kind).
 const (
 	GrantPush        = "push"
 	GrantComment     = "comment"
@@ -50,6 +50,18 @@ const (
 	GrantPRCreate    = "pr-create"
 	GrantIssueCreate = "issue-create"
 )
+
+// GrantActions lists all request kinds a grant can authorize, in display order.
+var GrantActions = []string{
+	KindPush,
+	KindPRCreate,
+	KindPREdit,
+	KindPRDraft,
+	KindPRMerge,
+	KindIssueCreate,
+	KindIssueEdit,
+	KindComment,
+}
 
 // Final reports whether a state is terminal.
 func Final(state string) bool {
@@ -145,22 +157,86 @@ type CreateRequest struct {
 // MaxBases bounds CreateRequest.Bases.
 const MaxBases = 100
 
-// GrantTerms describe a standing approval.
+// GrantTerms describe a standing approval scoped to one repository.
 type GrantTerms struct {
-	Kind           string `json:"kind"`
-	Repo           string `json:"repo"`
-	RepoID         int64  `json:"repo_id,omitempty"`
-	Ref            string `json:"ref,omitempty"`    // push: full branch ref
-	Number         int    `json:"number,omitempty"` // comment, edit
-	AllowForce     bool   `json:"allow_force,omitempty"`
-	AllowDelete    bool   `json:"allow_delete,omitempty"`
-	AllowWorkflows bool   `json:"allow_workflows,omitempty"`
+	// Kind is the legacy single-action grant type ("push", "comment", "edit",
+	// "pr-create", "issue-create"). Actions lists one or more request kinds
+	// from GrantActions and takes precedence when non-empty.
+	Kind           string   `json:"kind,omitempty"`
+	Actions        []string `json:"actions,omitempty"`
+	Repo           string   `json:"repo"`
+	RepoID         int64    `json:"repo_id,omitempty"`
+	Ref            string   `json:"ref,omitempty"`    // push: optional branch ref (refs/heads/...); empty means any branch
+	Number         int      `json:"number,omitempty"` // numbered actions: optional PR/issue number; 0 means any
+	AllowForce     bool     `json:"allow_force,omitempty"`
+	AllowDelete    bool     `json:"allow_delete,omitempty"`
+	AllowWorkflows bool     `json:"allow_workflows,omitempty"`
+	AllowTags      bool     `json:"allow_tags,omitempty"`
+	AllowBaseState bool     `json:"allow_base_state,omitempty"` // pr-edit: base branch and open/closed state
 	// Optional bindings to agent-written fields; empty means unbound.
 	Thread  string `json:"thread,omitempty"`
 	Project string `json:"project,omitempty"`
 	Model   string `json:"model,omitempty"`
 	// Seconds the grant stays valid after it is created.
 	DurationSeconds int64 `json:"duration_seconds"`
+}
+
+// EffectiveActions returns the normalized request kinds authorized by g in
+// canonical order.
+func (g *GrantTerms) EffectiveActions() []string {
+	if g == nil {
+		return nil
+	}
+	if len(g.Actions) > 0 {
+		have := make(map[string]bool, len(g.Actions))
+		for _, a := range g.Actions {
+			have[a] = true
+		}
+		var out []string
+		for _, a := range GrantActions {
+			if have[a] {
+				out = append(out, a)
+			}
+		}
+		return out
+	}
+	switch g.Kind {
+	case GrantPush:
+		return []string{KindPush}
+	case GrantComment:
+		return []string{KindComment}
+	case GrantEdit:
+		return []string{KindPREdit, KindIssueEdit}
+	case GrantPRCreate:
+		return []string{KindPRCreate}
+	case GrantIssueCreate:
+		return []string{KindIssueCreate}
+	}
+	return nil
+}
+
+// HasAction reports whether g authorizes the given request kind.
+func (g *GrantTerms) HasAction(kind string) bool {
+	for _, a := range g.EffectiveActions() {
+		if a == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// HasPush reports whether g authorizes git pushes.
+func (g *GrantTerms) HasPush() bool { return g.HasAction(KindPush) }
+
+// HasNumbered reports whether g authorizes any action targeting a PR or issue number.
+func (g *GrantTerms) HasNumbered() bool {
+	for _, a := range g.EffectiveActions() {
+		switch a {
+		case KindPREdit, KindPRDraft, KindPRMerge, KindIssueEdit, KindComment:
+			return true
+		}
+	}
+	return false
 }
 
 // Request is the agent-facing view of a request.

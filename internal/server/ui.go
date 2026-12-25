@@ -92,6 +92,8 @@ func (s *Server) templates() map[string]*template.Template {
 		"bytes":      formatBytes,
 		"target":     requestTarget,
 		"is_url":     func(v string) bool { return strings.HasPrefix(v, "https://") || strings.HasPrefix(v, "http://") },
+		"branch":     func(ref string) string { return strings.TrimPrefix(ref, "refs/heads/") },
+		"has_action": func(g *api.GrantTerms, a string) bool { return g != nil && g.HasAction(a) },
 	}
 	pages := map[string]*template.Template{}
 	for _, name := range []string{"login", "pending", "request", "grants", "keys", "history"} {
@@ -377,12 +379,40 @@ func (s *Server) UIHandler() http.Handler {
 				return errf(400, "grant request has no terms")
 			}
 			eff := *req.Payload.Grant
+			if r.PostFormValue("grant_custom") == "1" || len(r.PostForm["grant_action"]) > 0 {
+				eff.Kind = ""
+				eff.Actions = append([]string(nil), r.PostForm["grant_action"]...)
+				if eff.HasPush() {
+					if req.Payload.Grant.Ref == "" {
+						if b := strings.TrimSpace(r.PostFormValue("grant_branch")); b != "" {
+							eff.Ref = "refs/heads/" + strings.TrimPrefix(b, "refs/heads/")
+						}
+					}
+				} else {
+					eff.Ref = ""
+				}
+				if eff.HasNumbered() {
+					if req.Payload.Grant.Number == 0 {
+						if raw := strings.TrimSpace(r.PostFormValue("grant_number")); raw != "" {
+							n, err := strconv.Atoi(strings.TrimPrefix(raw, "#"))
+							if err != nil || n <= 0 {
+								return errf(400, "PR/issue number must be positive")
+							}
+							eff.Number = n
+						}
+					}
+				} else {
+					eff.Number = 0
+				}
+			}
 			if eff.DurationSeconds, err = parseDurationField(r.PostFormValue("duration")); err != nil {
 				return err
 			}
-			eff.AllowForce = eff.AllowForce && r.PostFormValue("allow_force") == "on"
-			eff.AllowDelete = eff.AllowDelete && r.PostFormValue("allow_delete") == "on"
-			eff.AllowWorkflows = eff.AllowWorkflows && r.PostFormValue("allow_workflows") == "on"
+			eff.AllowForce = eff.HasPush() && eff.AllowForce && r.PostFormValue("allow_force") == "on"
+			eff.AllowDelete = eff.HasPush() && eff.AllowDelete && r.PostFormValue("allow_delete") == "on"
+			eff.AllowWorkflows = eff.HasPush() && eff.AllowWorkflows && r.PostFormValue("allow_workflows") == "on"
+			eff.AllowTags = eff.HasPush() && eff.AllowTags && r.PostFormValue("allow_tags") == "on"
+			eff.AllowBaseState = eff.HasAction(api.KindPREdit) && eff.AllowBaseState && r.PostFormValue("allow_base_state") == "on"
 			bindFields(&eff, r, req.Fields)
 			if _, err := s.approveGrantRequest(r.Context(), id, hash, &eff); err != nil {
 				return err
@@ -392,14 +422,10 @@ func (s *Server) UIHandler() http.Handler {
 			if err != nil {
 				return err
 			}
-			terms := termsFor(req)
-			if terms == nil {
-				return errf(400, "no grant kind covers this request")
-			}
-			if terms.DurationSeconds, err = parseDurationField(r.PostFormValue("duration")); err != nil {
+			terms, err := s.parseRequestGrantForm(r.Context(), r, req)
+			if err != nil {
 				return err
 			}
-			bindFields(terms, r, req.Fields)
 			if _, err := s.approve(r.Context(), id, hash, terms, edits); err != nil {
 				return err
 			}
@@ -463,29 +489,8 @@ func (s *Server) UIHandler() http.Handler {
 	}))
 
 	mux.HandleFunc("POST /grants", auth(func(w http.ResponseWriter, r *http.Request, sess *session) error {
-		t := &api.GrantTerms{
-			Kind: r.PostFormValue("kind"), Repo: strings.TrimSpace(r.PostFormValue("repo")),
-			AllowForce: r.PostFormValue("allow_force") == "on", AllowDelete: r.PostFormValue("allow_delete") == "on",
-			AllowWorkflows: r.PostFormValue("allow_workflows") == "on",
-			Thread:         strings.TrimSpace(r.PostFormValue("thread")), Project: strings.TrimSpace(r.PostFormValue("project")),
-			Model: strings.TrimSpace(r.PostFormValue("model")),
-		}
-		target := strings.TrimSpace(r.PostFormValue("target"))
-		switch t.Kind {
-		case api.GrantPush:
-			t.Ref = target
-			if !strings.HasPrefix(t.Ref, "refs/") {
-				t.Ref = "refs/heads/" + t.Ref
-			}
-		case api.GrantComment, api.GrantEdit:
-			n, err := strconv.Atoi(strings.TrimPrefix(target, "#"))
-			if err != nil {
-				return errf(400, "target must be a PR or issue number")
-			}
-			t.Number = n
-		}
-		var err error
-		if t.DurationSeconds, err = parseDurationField(r.PostFormValue("duration")); err != nil {
+		t, err := s.parseGrantsPageForm(r.Context(), r)
+		if err != nil {
 			return err
 		}
 		keyID, _ := strconv.ParseInt(r.PostFormValue("key"), 10, 64)
@@ -496,14 +501,6 @@ func (s *Server) UIHandler() http.Handler {
 		if len(keys) == 0 {
 			return errf(400, "unknown or revoked API key")
 		}
-		if !validRepo(t.Repo) {
-			return errf(400, "repository must be owner/name")
-		}
-		repo, err := s.gh.repoByName(r.Context(), t.Repo)
-		if err != nil {
-			return errf(400, "resolve %s: %v", t.Repo, err)
-		}
-		t.RepoID = repo.ID
 		if _, err := s.insertGrant(r.Context(), s.db, t, keys[0].requesterID(), keys[0].Name, "grants page"); err != nil {
 			return err
 		}
@@ -683,6 +680,9 @@ func requestTarget(r *request) string {
 		return fmt.Sprintf("issue #%d", r.Payload.Number)
 	case api.KindGrant:
 		if g := r.Payload.Grant; g != nil {
+			if len(g.Actions) > 0 {
+				return strings.Join(g.EffectiveActions(), ", ")
+			}
 			switch g.Kind {
 			case api.GrantPush:
 				return g.Kind + " " + g.Ref
@@ -706,6 +706,127 @@ func bindFields(t *api.GrantTerms, r *http.Request, f api.Fields) {
 	if r.PostFormValue("bind_model") == "on" {
 		t.Model = f.Model
 	}
+}
+
+func parseCustomGrantFields(r *http.Request, t *api.GrantTerms) error {
+	t.Actions = append([]string(nil), r.PostForm["grant_action"]...)
+	if len(t.Actions) == 0 {
+		return errf(400, "select at least one permission")
+	}
+	if t.HasPush() {
+		if b := strings.TrimSpace(r.PostFormValue("grant_branch")); b != "" {
+			t.Ref = "refs/heads/" + strings.TrimPrefix(b, "refs/heads/")
+		}
+		t.AllowForce = r.PostFormValue("allow_force") == "on"
+		t.AllowDelete = r.PostFormValue("allow_delete") == "on"
+		t.AllowWorkflows = r.PostFormValue("allow_workflows") == "on"
+		t.AllowTags = r.PostFormValue("allow_tags") == "on"
+	}
+	if t.HasNumbered() {
+		if raw := strings.TrimSpace(r.PostFormValue("grant_number")); raw != "" {
+			n, err := strconv.Atoi(strings.TrimPrefix(raw, "#"))
+			if err != nil || n <= 0 {
+				return errf(400, "PR/issue number must be positive")
+			}
+			t.Number = n
+		}
+	}
+	if t.HasAction(api.KindPREdit) {
+		t.AllowBaseState = r.PostFormValue("allow_base_state") == "on"
+	}
+	return nil
+}
+
+func (s *Server) resolveGrantRepo(ctx context.Context, name string, fallbackRepo string, fallbackID int64) (string, int64, error) {
+	name = strings.TrimSpace(name)
+	if name == "" && fallbackRepo != "" {
+		return fallbackRepo, fallbackID, nil
+	}
+	if !validRepo(name) {
+		return "", 0, errf(400, "repository must be owner/name")
+	}
+	if name == fallbackRepo && fallbackID != 0 {
+		return name, fallbackID, nil
+	}
+	repo, err := s.gh.repoByName(ctx, name)
+	if err != nil {
+		return "", 0, errf(400, "resolve %s: %v", name, err)
+	}
+	return name, repo.ID, nil
+}
+
+func (s *Server) parseRequestGrantForm(ctx context.Context, r *http.Request, req *request) (*api.GrantTerms, error) {
+	var t *api.GrantTerms
+	if r.PostFormValue("grant_custom") == "1" || len(r.PostForm["grant_action"]) > 0 {
+		t = &api.GrantTerms{}
+		if err := parseCustomGrantFields(r, t); err != nil {
+			return nil, err
+		}
+		repoName, repoID, err := s.resolveGrantRepo(ctx, r.PostFormValue("grant_repo"), req.Repo, req.RepoID)
+		if err != nil {
+			return nil, err
+		}
+		t.Repo, t.RepoID = repoName, repoID
+	} else {
+		t = termsFor(req)
+		if t == nil {
+			return nil, errf(400, "no grant kind covers this request")
+		}
+	}
+	var err error
+	if t.DurationSeconds, err = parseDurationField(r.PostFormValue("duration")); err != nil {
+		return nil, err
+	}
+	bindFields(t, r, req.Fields)
+	return t, nil
+}
+
+func (s *Server) parseGrantsPageForm(ctx context.Context, r *http.Request) (*api.GrantTerms, error) {
+	t := &api.GrantTerms{
+		Thread:  strings.TrimSpace(r.PostFormValue("thread")),
+		Project: strings.TrimSpace(r.PostFormValue("project")),
+		Model:   strings.TrimSpace(r.PostFormValue("model")),
+	}
+	if r.PostFormValue("grant_custom") == "1" || len(r.PostForm["grant_action"]) > 0 {
+		if err := parseCustomGrantFields(r, t); err != nil {
+			return nil, err
+		}
+	} else {
+		t.Kind = r.PostFormValue("kind")
+		t.AllowForce = r.PostFormValue("allow_force") == "on"
+		t.AllowDelete = r.PostFormValue("allow_delete") == "on"
+		t.AllowWorkflows = r.PostFormValue("allow_workflows") == "on"
+		t.AllowTags = r.PostFormValue("allow_tags") == "on"
+		t.AllowBaseState = r.PostFormValue("allow_base_state") == "on"
+		target := strings.TrimSpace(r.PostFormValue("target"))
+		switch t.Kind {
+		case api.GrantPush:
+			t.Ref = target
+			if !strings.HasPrefix(t.Ref, "refs/") {
+				t.Ref = "refs/heads/" + t.Ref
+			}
+		case api.GrantComment, api.GrantEdit:
+			n, err := strconv.Atoi(strings.TrimPrefix(target, "#"))
+			if err != nil {
+				return nil, errf(400, "target must be a PR or issue number")
+			}
+			t.Number = n
+		}
+	}
+	var err error
+	if t.DurationSeconds, err = parseDurationField(r.PostFormValue("duration")); err != nil {
+		return nil, err
+	}
+	repoField := r.PostFormValue("grant_repo")
+	if strings.TrimSpace(repoField) == "" {
+		repoField = r.PostFormValue("repo")
+	}
+	repoName, repoID, err := s.resolveGrantRepo(ctx, repoField, "", 0)
+	if err != nil {
+		return nil, err
+	}
+	t.Repo, t.RepoID = repoName, repoID
+	return t, nil
 }
 
 type attachmentView struct {
@@ -871,12 +992,14 @@ func (s *Server) requestPage(ctx context.Context, idStr string) (map[string]any,
 		}
 	case api.StateReserved:
 	default:
-		data["Similar"] = termsFor(r)
 		d, err := s.pastDecision(ctx, r, evs)
 		if err != nil {
 			return nil, err
 		}
 		data["Decision"] = d
+		if d.Choice == "similar" {
+			data["Similar"] = termsFor(r)
+		}
 	}
 	return data, nil
 }
