@@ -1,18 +1,24 @@
 {{define "content"}}
 <div class="page-head">
-<div>
 <h1>API keys</h1>
-<p class="page-subtitle">Each key identifies one agent and owns its requests and grants. Revoking a key also revokes its grants.</p>
-</div>
 </div>
 
 {{with .Created}}
-<div class="panel panel-pad">
-<p><strong>Key "{{.Name}}" created (key:{{.ID}}).</strong> Copy it now; it will not be shown again.</p>
-<pre class="mono">{{$.Token}}</pre>
-<p class="field-hint">Save it to a file readable by the agent and pass it via <span class="mono">--key-file</span> or <span class="mono">GH_GATE_KEY</span>.</p>
+<div class="panel panel-pad token-banner">
+<p><strong>Key "{{.Name}}" created.</strong> Copy it now; it will not be shown again.</p>
+<pre class="mono code-block">{{$.Token}}</pre>
+<p class="secondary">Pass via <code class="mono">--key-file</code> or <code class="mono">GH_GATE_KEY</code>.</p>
 </div>
 {{end}}
+
+<form method="post" action="/keys" class="inline-form">
+<input type="hidden" name="csrf" value="{{.Session.CSRF}}">
+<div class="field">
+<label for="key-name">New key name</label>
+<input id="key-name" name="name" placeholder="laptop-claude" maxlength="64" required>
+</div>
+<button class="btn-primary">Create key</button>
+</form>
 
 <h2>Active</h2>
 {{if .Active}}
@@ -31,11 +37,11 @@
 {{range .Active}}
 <tr>
 <td class="col-id mono">#{{.ID}}</td>
-<td>{{.Name}}<span class="target-sub">key:{{.ID}}</span></td>
+<td class="col-nowrap">{{.Name}}</td>
 <td class="col-time">{{time .CreatedAt}}</td>
-<td class="col-time">{{if .LastUsedAt.IsZero}}<span class="muted">never</span>{{else}}{{time .LastUsedAt}}{{end}}</td>
+<td class="col-time">{{if .LastUsedAt.IsZero}}<span class="muted">Never</span>{{else}}{{time .LastUsedAt}}{{end}}</td>
 <td class="col-actions">
-<form method="post" action="/keys/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.Session.CSRF}}"><button class="btn-danger-outline btn-sm">Revoke</button></form>
+<form method="post" action="/keys/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.Session.CSRF}}"><button class="btn-danger-outline btn-sm" title="Revoking a key also revokes its grants.">Revoke</button></form>
 </td>
 </tr>
 {{end}}
@@ -43,22 +49,8 @@
 </table>
 </div>
 {{else}}
-<div class="empty-state"><p>No active keys. Create one so agents can submit requests.</p></div>
+<div class="empty-state"><p>No active keys. Create one above so agents can submit requests.</p></div>
 {{end}}
-
-<h2>Create</h2>
-<form method="post" action="/keys" class="panel panel-pad">
-<input type="hidden" name="csrf" value="{{.Session.CSRF}}">
-<div class="form-grid">
-<div class="field">
-<label for="key-name">Name</label>
-<input id="key-name" name="name" placeholder="e.g. laptop-claude" maxlength="64" required>
-</div>
-<div class="form-span-full">
-<button class="btn-primary">Create key</button>
-</div>
-</div>
-</form>
 
 {{if .Revoked}}
 <h2>Revoked</h2>
@@ -76,7 +68,7 @@
 {{range .Revoked}}
 <tr>
 <td class="col-id mono muted">#{{.ID}}</td>
-<td class="secondary">{{.Name}}</td>
+<td class="secondary col-nowrap">{{.Name}}</td>
 <td class="col-time">{{time .CreatedAt}}</td>
 <td class="col-time">{{time .RevokedAt}}</td>
 </tr>

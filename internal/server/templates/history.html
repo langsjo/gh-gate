@@ -1,9 +1,6 @@
 {{define "content"}}
 <div class="page-head">
-<div>
 <h1>History</h1>
-<p class="page-subtitle">All requests submitted to the gate.</p>
-</div>
 </div>
 
 <form method="get" action="/history" class="filter-bar">
@@ -14,13 +11,13 @@
 <div class="field field-compact">
 <label for="filter-state">State</label>
 <select id="filter-state" name="state">
-<option value="">any</option>
+<option value="">All states</option>
 {{$cur := .State}}{{range .States}}<option{{if eq . $cur}} selected{{end}}>{{.}}</option>{{end}}
 </select>
 </div>
 <div class="filter-actions">
-<button class="btn-primary">Search</button>
-{{if or .Repo .State}}<a href="/history" class="btn">Reset</a>{{end}}
+<button class="btn-primary">Filter</button>
+{{if or .Repo .State}}<a href="/history" class="btn">Clear</a>{{end}}
 </div>
 </form>
 
@@ -30,13 +27,13 @@
 <thead>
 <tr>
 <th class="col-id">#</th>
-<th>Kind</th>
+<th>Action</th>
 <th>Repository</th>
 <th>State</th>
 <th>Decided by</th>
 <th>Requester</th>
 <th>Created</th>
-<th>Finished</th>
+<th class="col-cue" aria-hidden="true"></th>
 </tr>
 </thead>
 <tbody>
@@ -44,15 +41,15 @@
 <tr>
 <td class="col-id"><a href="/requests/{{.ID}}" class="row-link req-id-link">#{{.ID}}</a></td>
 <td class="col-kind"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">
-<span class="pill pill-mono">{{.Kind}}</span>
+<span class="kind-name">{{.Kind}}</span>
 {{with (target .)}}<span class="target-sub">{{.}}</span>{{end}}
 </a></td>
-<td class="mono" data-label="Repository"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{.Repo}}</a></td>
+<td class="mono col-nowrap" data-label="Repository"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{.Repo}}</a></td>
 <td data-label="State"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true"><span class="state state-{{.State}}">{{.State}}</span></a></td>
-<td data-label="Decided by"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{if .DecidedBy}}{{.DecidedBy}}{{if .GrantID}} <span class="mono">#{{.GrantID}}</span>{{end}}{{else}}<span class="muted">&mdash;</span>{{end}}</a></td>
-<td data-label="Requester"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{.RequesterLabel}}</a></td>
+<td class="col-nowrap" data-label="Decided by"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{if .DecidedBy}}{{.DecidedBy}}{{if .GrantID}} <span class="mono">#{{.GrantID}}</span>{{end}}{{else}}<span class="muted">&mdash;</span>{{end}}</a></td>
+<td class="col-nowrap" data-label="Requester"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{.RequesterLabel}}</a></td>
 <td class="col-time" data-label="Created"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{time .CreatedAt}}</a></td>
-<td class="col-time" data-label="Finished"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{if not .FinishedAt.IsZero}}{{time .FinishedAt}}{{else}}<span class="muted">&mdash;</span>{{end}}</a></td>
+<td class="col-cue" aria-hidden="true"><a class="row-link row-cue" href="/requests/{{.ID}}" tabindex="-1">&rsaquo;</a></td>
 </tr>
 {{end}}
 </tbody>

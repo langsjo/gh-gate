@@ -1,9 +1,6 @@
 {{define "content"}}
 <div class="page-head">
-<div>
 <h1>Pending requests</h1>
-<p class="page-subtitle">Nothing reaches GitHub until you approve it.</p>
-</div>
 </div>
 {{if .Requests}}
 <div class="table-wrap">
@@ -11,13 +8,13 @@
 <thead>
 <tr>
 <th class="col-id">#</th>
-<th>Kind</th>
+<th>Action</th>
 <th>Repository</th>
 <th>Requester</th>
-<th>Project <span class="th-note">(agent-written)</span></th>
-<th>Thread <span class="th-note">(agent-written)</span></th>
+<th title="Agent-written metadata (untrusted)">Project</th>
+<th title="Agent-written metadata (untrusted)">Thread</th>
 <th>Created</th>
-<th class="col-actions"></th>
+<th class="col-cue" aria-hidden="true"></th>
 </tr>
 </thead>
 <tbody>
@@ -26,21 +23,21 @@
 <td class="col-id"><a href="/requests/{{.ID}}" class="row-link req-id-link">#{{.ID}}</a></td>
 <td class="col-kind"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">
 <div class="kind-cell">
-<span class="pill pill-mono">{{.Kind}}</span>
-{{if .Pinned.Force}}<span class="pill pill-danger"><strong>force</strong></span>{{end}}
-{{if .Pinned.Delete}}<span class="pill pill-danger"><strong>delete</strong></span>{{end}}
+<span class="kind-name">{{.Kind}}</span>
+{{if .Pinned.Force}}<span class="pill pill-danger">force</span>{{end}}
+{{if .Pinned.Delete}}<span class="pill pill-danger">delete</span>{{end}}
 {{if .Pinned.Workflows}}<span class="pill pill-danger">workflows</span>{{end}}
 {{if .Pinned.Tag}}<span class="pill pill-warn">tag</span>{{end}}
 {{if .Revises}}<span class="pill pill-accent">rev #{{.Revises}}</span>{{end}}
 </div>
 {{with (target .)}}<span class="target-sub">{{.}}</span>{{end}}
 </a></td>
-<td class="mono" data-label="Repository"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{.Repo}}</a></td>
-<td data-label="Requester"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{.RequesterLabel}}<span class="target-sub">{{.RequesterID}}</span></a></td>
+<td class="mono col-nowrap" data-label="Repository"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{.Repo}}</a></td>
+<td class="col-nowrap" data-label="Requester"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{.RequesterLabel}}</a></td>
 <td class="cell-untrusted" data-label="Project"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{.Fields.Project}}</a></td>
 <td class="cell-untrusted" data-label="Thread"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{.Fields.Thread}}</a></td>
 <td class="col-time" data-label="Created"><a class="row-link" href="/requests/{{.ID}}" tabindex="-1" aria-hidden="true">{{time .CreatedAt}}</a></td>
-<td class="col-actions"><a href="/requests/{{.ID}}" class="btn btn-sm">Review</a></td>
+<td class="col-cue" aria-hidden="true"><a class="row-link row-cue" href="/requests/{{.ID}}" tabindex="-1">&rsaquo;</a></td>
 </tr>
 {{end}}
 </tbody>

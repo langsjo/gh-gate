@@ -34,9 +34,10 @@ type editField struct {
 	Path      string // FieldFile: the file
 	Label     string
 	Value     string // as submitted by the agent
-	Multiline bool
-	Checkbox  bool // Value is "true" or "false"
-	Hint      string
+	Multiline   bool
+	Checkbox    bool // Value is "true" or "false"
+	Placeholder string
+	Hint        string
 }
 
 // FormName is the decision-form field that carries the owner's version.
@@ -163,8 +164,8 @@ func (s *Server) editableFields(ctx context.Context, r *request) ([]editField, e
 			return nil, nil
 		}
 		return []editField{
-			{Name: api.FieldCommitTitle, Label: "Merge commit title", Value: p.CommitTitle, Hint: "Leave blank for GitHub's default."},
-			{Name: api.FieldCommitMessage, Label: "Merge commit message", Value: p.CommitMessage, Multiline: true, Hint: "Leave blank for GitHub's default."},
+			{Name: api.FieldCommitTitle, Label: "Merge commit title", Value: p.CommitTitle, Placeholder: "GitHub's default"},
+			{Name: api.FieldCommitMessage, Label: "Merge commit message", Value: p.CommitMessage, Multiline: true, Placeholder: "GitHub's default"},
 		}, nil
 	}
 	return nil, nil

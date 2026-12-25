@@ -43,6 +43,9 @@ var fontFS embed.FS
 //go:embed templates/request.js
 var requestJS string
 
+//go:embed templates/grants.js
+var grantsJS string
+
 const sessionCookie = "gh_gate_session"
 const sessionLifetime = 30 * 24 * time.Hour
 
@@ -65,6 +68,12 @@ func (s *Server) templates() map[string]*template.Template {
 			return sha
 		},
 		"time": func(t time.Time) string {
+			if t.IsZero() {
+				return ""
+			}
+			return t.Local().Format("2006-01-02 15:04")
+		},
+		"time_full": func(t time.Time) string {
 			if t.IsZero() {
 				return ""
 			}
@@ -256,6 +265,13 @@ func (s *Server) UIHandler() http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-cache")
 		io.WriteString(w, requestJS)
+	})
+
+	mux.HandleFunc("GET /assets/grants.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "no-cache")
+		io.WriteString(w, grantsJS)
 	})
 
 	mux.HandleFunc("GET /assets/fonts/{name}", func(w http.ResponseWriter, r *http.Request) {
