@@ -16,7 +16,7 @@ let
       ../internal
     ];
   };
-  vendorHash = "sha256-W800W57mmSkAN6vAu0LlfLRxCwA8nqWXpzz4rTtkvT8=";
+  vendorHash = "sha256-Vve50SceSlkir9kcUVkV2TrvsKEuRcszsmabc/83APc=";
 in
 buildGoModule (finalAttrs: {
   pname = "gh-gate";
